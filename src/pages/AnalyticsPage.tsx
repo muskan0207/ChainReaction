@@ -171,7 +171,7 @@ export function AnalyticsPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-1 rounded-lg border border-slate-200 dark:border-[#1E2433] bg-white dark:bg-[#131720] p-1 w-fit">
+        <div className="flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-slate-200 dark:border-[#1E2433] bg-white dark:bg-[#131720] p-1 w-fit">
           <button
             type="button"
             onClick={() => setTab('simulation')}
@@ -220,15 +220,15 @@ export function AnalyticsPage() {
             <>
               {/* Active Run Selector */}
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-[#1E2433] bg-white dark:bg-[#131720] px-5 py-3.5 text-xs">
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="font-medium text-slate-600 dark:text-[#94A3B8]">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
+                  <span className="font-medium text-slate-600 dark:text-[#94A3B8] shrink-0">
                     Inspecting Run:
                   </span>
                   <select
                     value={activeRun.id}
                     onChange={(e) => setSelectedRunId(e.target.value)}
                     aria-label="Select historical simulation run"
-                    className="rounded-lg border border-slate-200 dark:border-[#242C3D] bg-slate-50 dark:bg-[#0B0D12] px-3 py-1.5 text-xs font-medium text-slate-900 dark:text-[#F1F5F9]"
+                    className="min-w-0 max-w-full rounded-lg border border-slate-200 dark:border-[#242C3D] bg-slate-50 dark:bg-[#0B0D12] px-3 py-1.5 text-xs font-medium text-slate-900 dark:text-[#F1F5F9]"
                   >
                     {runs.map((r) => (
                       <option key={r.id} value={r.id}>

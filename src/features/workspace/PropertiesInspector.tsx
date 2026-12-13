@@ -180,7 +180,7 @@ export function PropertiesInspector({
   };
 
   return (
-    <aside className="flex h-full w-[312px] shrink-0 flex-col border-l border-slate-200 dark:border-[#1E2433] bg-white dark:bg-[#0E1118]">
+    <aside className="flex h-full w-[312px] max-w-[88vw] shrink-0 flex-col border-l border-slate-200 dark:border-[#1E2433] bg-white dark:bg-[#0E1118]">
       <div className="border-b border-slate-200 dark:border-[#1E2433] px-4 py-3">
         <h2 className="text-xs font-semibold text-slate-900 dark:text-[#F1F5F9]">
           {isMultiNodeSelection

@@ -361,12 +361,12 @@ export function SimulationPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <select
             value={selectedProject.id}
             onChange={(e) => setSelectedProjectId(e.target.value)}
             aria-label="Target project"
-            className="rounded-lg border border-slate-200 dark:border-[#242C3D] bg-white dark:bg-[#131720] px-3 py-1.5 text-xs font-medium text-slate-900 dark:text-[#F1F5F9] focus:border-[#6366F1] focus:outline-none"
+            className="min-w-0 max-w-full rounded-lg border border-slate-200 dark:border-[#242C3D] bg-white dark:bg-[#131720] px-3 py-1.5 text-xs font-medium text-slate-900 dark:text-[#F1F5F9] focus:border-[#6366F1] focus:outline-none"
           >
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
@@ -398,7 +398,7 @@ export function SimulationPage() {
       </div>
 
       {/* Mode Tabs */}
-      <div className="no-print flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 dark:border-[#1E2433] bg-white dark:bg-[#131720] p-1 w-fit">
+      <div className="no-print flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-slate-200 dark:border-[#1E2433] bg-white dark:bg-[#131720] p-1 w-fit">
         {(
           [
             { id: 'scenario', label: 'Scenario & Playback', icon: Cpu },

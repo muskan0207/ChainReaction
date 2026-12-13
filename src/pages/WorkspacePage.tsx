@@ -255,12 +255,12 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
     createGraphHistory(project.nodes, project.edges)
   );
 
-  // Panels & modals
+  // Panels & modals — keep canvas spacious on tablets (768px) and compact laptops (1024px)
   const [showLibrary, setShowLibrary] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
   const [showInspector, setShowInspector] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+    typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
   );
   const [intelligenceOpen, setIntelligenceOpen] = useState(false);
   const [simulationOpen, setSimulationOpen] = useState(false);
@@ -1551,7 +1551,7 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {showLibrary && (
-          <div className="absolute inset-y-0 left-0 z-20 flex h-full shadow-lg md:static md:shadow-none">
+          <div className="absolute inset-y-0 left-0 z-20 flex h-full shadow-lg lg:static lg:shadow-none">
             <ComponentLibraryPanel
               onAddComponent={(item) => createNodeFromCatalog(item)}
             />
@@ -1659,7 +1659,7 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
         </div>
 
         {showInspector && (
-          <div className="absolute inset-y-0 right-0 z-20 flex h-full shadow-lg lg:static lg:shadow-none">
+          <div className="absolute inset-y-0 right-0 z-20 flex h-full shadow-lg xl:static xl:shadow-none">
             <PropertiesInspector
               project={project}
               nodes={domainNodes}

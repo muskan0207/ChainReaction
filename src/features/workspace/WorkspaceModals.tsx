@@ -400,18 +400,18 @@ export function WorkspaceOnboardingBanner({
   onOpenShortcuts: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-[#1E2433] bg-slate-100/80 dark:bg-[#131720] px-4 py-2 text-xs">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-600 dark:text-[#94A3B8]">
-        <span className="font-semibold text-slate-900 dark:text-[#F1F5F9]">
+    <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 border-b border-slate-200 dark:border-[#1E2433] bg-slate-100/80 dark:bg-[#131720] px-3 sm:px-4 py-2 text-xs">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-slate-600 dark:text-[#94A3B8]">
+        <span className="font-semibold text-slate-900 dark:text-[#F1F5F9] whitespace-nowrap">
           Quick Editor Guide
         </span>
-        <span>Drag from the left library to add components</span>
-        <span aria-hidden="true">·</span>
-        <span>Connect handles A → B (B depends on A)</span>
-        <span aria-hidden="true">·</span>
-        <span>Shift + Drag for box selection · Right-click for context menu</span>
+        <span className="truncate">Drag from library to add components</span>
+        <span aria-hidden="true" className="hidden md:inline">·</span>
+        <span className="hidden md:inline">Connect handles A → B (B depends on A)</span>
+        <span aria-hidden="true" className="hidden xl:inline">·</span>
+        <span className="hidden xl:inline">Shift + Drag for box selection · Right-click for context menu</span>
       </div>
-      <div className="flex items-center gap-3 shrink-0">
+      <div className="flex items-center gap-3 shrink-0 whitespace-nowrap">
         <button
           type="button"
           onClick={onOpenShortcuts}

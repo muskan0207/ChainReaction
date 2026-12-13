@@ -272,7 +272,7 @@ export function WorkspaceAccessPage() {
         </form>
 
         {health && (
-          <div className="grid grid-cols-3 gap-3 rounded-lg border border-slate-200 dark:border-[#1E2433] bg-slate-50 dark:bg-[#0B0D12] p-3.5 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-lg border border-slate-200 dark:border-[#1E2433] bg-slate-50 dark:bg-[#0B0D12] p-3.5 text-xs">
             <div>
               <p className="text-[11px] text-slate-500 dark:text-[#64748B]">PostgreSQL</p>
               <p className="mt-0.5 font-mono font-medium text-slate-900 dark:text-[#F1F5F9]">
@@ -572,7 +572,7 @@ open http://localhost:4000/api/docs`}
               ))}
             </div>
 
-            <form onSubmit={handleAcceptInvite} className="flex gap-2 pt-2 border-t border-slate-100 dark:border-[#1E2433]">
+            <form onSubmit={handleAcceptInvite} className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-slate-100 dark:border-[#1E2433]">
               <input
                 value={acceptToken}
                 onChange={(e) => setAcceptToken(e.target.value)}

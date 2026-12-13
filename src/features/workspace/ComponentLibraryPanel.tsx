@@ -39,7 +39,7 @@ export function ComponentLibraryPanel({ onAddComponent }: ComponentLibraryPanelP
   };
 
   return (
-    <aside className="flex h-full w-[256px] shrink-0 flex-col border-r border-slate-200 dark:border-[#1E2433] bg-white dark:bg-[#0E1118]">
+    <aside className="flex h-full w-[256px] max-w-[85vw] shrink-0 flex-col border-r border-slate-200 dark:border-[#1E2433] bg-white dark:bg-[#0E1118]">
       <div className="border-b border-slate-200 dark:border-[#1E2433] px-3.5 py-3">
         <div className="flex items-center justify-between">
           <h2 className="text-xs font-semibold text-slate-900 dark:text-[#F1F5F9]">

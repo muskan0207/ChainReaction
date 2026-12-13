@@ -106,7 +106,7 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="mx-auto max-w-4xl px-6 py-7 space-y-8">
+    <div className="mx-auto max-w-4xl px-4 sm:px-6 py-7 space-y-8">
       <div className="border-b border-slate-200 dark:border-[#1E2433] pb-6">
         <h1 className="text-xl font-semibold tracking-[-0.02em] text-slate-900 dark:text-[#F1F5F9]">
           Settings
@@ -312,7 +312,7 @@ export function SettingsPage() {
           </Link>
         </div>
 
-        <div className="grid grid-cols-3 gap-4 rounded-lg border border-slate-200 dark:border-[#1E2433] bg-slate-50 dark:bg-[#0B0D12] p-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 rounded-lg border border-slate-200 dark:border-[#1E2433] bg-slate-50 dark:bg-[#0B0D12] p-4">
           <div>
             <p className="text-[11px] text-slate-500 dark:text-[#64748B]">Stored Projects</p>
             <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-slate-900 dark:text-[#F1F5F9]">
