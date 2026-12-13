@@ -1,0 +1,170 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    --cr-bg: #F8FAFC;
+    --cr-surface: #FFFFFF;
+    --cr-surface-elevated: #F1F5F9;
+    --cr-border: #E2E8F0;
+    --cr-border-strong: #CBD5E1;
+    --cr-text: #0F172A;
+    --cr-text-muted: #475569;
+    --cr-text-subtle: #64748B;
+    --cr-accent: #6366F1;
+    --cr-accent-secondary: #0891B2;
+  }
+
+  .dark {
+    --cr-bg: #0B0D12;
+    --cr-surface: #131720;
+    --cr-surface-elevated: #1A202C;
+    --cr-border: #1E2433;
+    --cr-border-strong: #2C354A;
+    --cr-text: #F1F5F9;
+    --cr-text-muted: #94A3B8;
+    --cr-text-subtle: #64748B;
+    --cr-accent: #6366F1;
+    --cr-accent-secondary: #22D3EE;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--cr-bg);
+    color: var(--cr-text);
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--cr-bg);
+    color: var(--cr-text);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+/* Subtle precision scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}
+
+/* React Flow theme integration */
+.react-flow__attribution {
+  display: none !important;
+}
+
+.react-flow__controls {
+  box-shadow: none !important;
+  border: 1px solid var(--cr-border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--cr-surface);
+}
+
+.react-flow__controls-button {
+  background: var(--cr-surface) !important;
+  color: var(--cr-text-muted) !important;
+  border-bottom: 1px solid var(--cr-border) !important;
+  width: 30px !important;
+  height: 30px !important;
+}
+
+.react-flow__controls-button:hover {
+  background: var(--cr-surface-elevated) !important;
+  color: var(--cr-text) !important;
+}
+
+.react-flow__controls-button svg {
+  fill: currentColor !important;
+}
+
+.react-flow__minimap {
+  background-color: var(--cr-surface) !important;
+  border: 1px solid var(--cr-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.react-flow__edge-path {
+  transition: stroke 150ms ease, stroke-width 150ms ease;
+}
+
+.react-flow__handle {
+  width: 9px !important;
+  height: 9px !important;
+  border: 2px solid var(--cr-surface) !important;
+  background: #6366F1 !important;
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+
+.react-flow__handle:hover {
+  transform: scale(1.35);
+  background: #22D3EE !important;
+}
+
+@keyframes cr-edge-flow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.cr-edge-propagating {
+  stroke-dasharray: 6 6;
+  animation: cr-edge-flow 0.75s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cr-edge-propagating {
+    animation: none !important;
+  }
+}
+
+@media print {
+  aside,
+  header,
+  .no-print {
+    display: none !important;
+  }
+
+  html,
+  body,
+  #root,
+  main {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .print-report-surface {
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+}

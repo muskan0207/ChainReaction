@@ -1,0 +1,6 @@
+{
+  "name": "ChainReaction",
+  "description": "Visual Dependency Intelligence & Simulation Platform for modeling interconnected systems, mapping dependencies, and understanding cascading consequences.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

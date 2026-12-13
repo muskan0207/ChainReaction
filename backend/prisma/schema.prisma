@@ -1,0 +1,354 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum WorkspaceRole {
+  OWNER
+  EDITOR
+  VIEWER
+}
+
+enum ProjectDomain {
+  SOFTWARE
+  OPERATIONS
+  SUPPLY_CHAIN
+  INFRASTRUCTURE
+  HEALTHCARE
+  EDUCATION
+  CLOUD
+}
+
+enum SimulationRunStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum SimulationExecutionMode {
+  DETERMINISTIC
+  PROBABILISTIC
+}
+
+enum SimulationFailureMode {
+  COMPLETE_OUTAGE
+  DEGRADED_LATENCY
+  CAPACITY_DROP
+  PARTITION
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  displayName  String   @map("display_name")
+  avatarColor  String   @default("#6366F1") @map("avatar_color")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  sessions           Session[]
+  memberships        WorkspaceMember[]
+  invitationsSent    WorkspaceInvitation[] @relation("InvitedBy")
+  createdProjects    Project[]             @relation("ProjectCreator")
+  createdScenarios   Scenario[]            @relation("ScenarioCreator")
+  executedRuns       SimulationRun[]       @relation("SimulationExecutor")
+  createdSnapshots   ProjectSnapshot[]     @relation("SnapshotCreator")
+  activityLogs       ActivityLog[]
+
+  @@index([email])
+  @@map("users")
+}
+
+model Session {
+  id               String    @id @default(uuid())
+  userId           String    @map("user_id")
+  tokenFamily      String    @map("token_family")
+  refreshTokenHash String    @unique @map("refresh_token_hash")
+  userAgent        String?   @map("user_agent")
+  ipAddress        String?   @map("ip_address")
+  expiresAt        DateTime  @map("expires_at")
+  revokedAt        DateTime? @map("revoked_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  lastUsedAt       DateTime  @default(now()) @map("last_used_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([tokenFamily])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model Workspace {
+  id          String   @id @default(uuid())
+  name        String
+  slug        String   @unique
+  description String   @default("")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  members      WorkspaceMember[]
+  invitations  WorkspaceInvitation[]
+  projects     Project[]
+  activityLogs ActivityLog[]
+
+  @@index([slug])
+  @@map("workspaces")
+}
+
+model WorkspaceMember {
+  id          String        @id @default(uuid())
+  workspaceId String        @map("workspace_id")
+  userId      String        @map("user_id")
+  role        WorkspaceRole @default(EDITOR)
+  joinedAt    DateTime      @default(now()) @map("joined_at")
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId])
+  @@index([userId])
+  @@index([workspaceId, role])
+  @@map("workspace_members")
+}
+
+model WorkspaceInvitation {
+  id          String        @id @default(uuid())
+  workspaceId String        @map("workspace_id")
+  email       String
+  role        WorkspaceRole @default(EDITOR)
+  tokenHash   String        @unique @map("token_hash")
+  invitedById String        @map("invited_by_id")
+  expiresAt   DateTime      @map("expires_at")
+  acceptedAt  DateTime?     @map("accepted_at")
+  createdAt   DateTime      @default(now()) @map("created_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  invitedBy User      @relation("InvitedBy", fields: [invitedById], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, email])
+  @@index([expiresAt])
+  @@map("workspace_invitations")
+}
+
+model Project {
+  id          String        @id @default(uuid())
+  workspaceId String        @map("workspace_id")
+  createdById String?       @map("created_by_id")
+  name        String
+  description String        @default("")
+  domain      ProjectDomain @default(SOFTWARE)
+  templateId  String?       @map("template_id")
+  version     Int           @default(1)
+  createdAt   DateTime      @default(now()) @map("created_at")
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+
+  workspace      Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdBy      User?             @relation("ProjectCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  nodes          Node[]
+  edges          Edge[]
+  scenarios      Scenario[]
+  simulationRuns SimulationRun[]
+  snapshots      ProjectSnapshot[]
+  activityLogs   ActivityLog[]
+
+  @@index([workspaceId, updatedAt(sort: Desc)])
+  @@index([workspaceId, domain])
+  @@map("projects")
+}
+
+model Node {
+  id                     String   @id @default(uuid())
+  projectId              String   @map("project_id")
+  clientKey              String   @map("client_key")
+  nodeType               String   @default("systemNode") @map("node_type")
+  label                  String
+  category               String
+  health                 String   @default("healthy")
+  criticality            String   @default("medium")
+  criticalityScore       Int      @default(3) @map("criticality_score")
+  description            String   @default("")
+  failureProbability     Float    @default(5) @map("failure_probability")
+  recoveryTimeMinutes    Float    @default(30) @map("recovery_time_minutes")
+  operationalCostPerHour Float    @default(250) @map("operational_cost_per_hour")
+  positionX              Float    @default(0) @map("position_x")
+  positionY              Float    @default(0) @map("position_y")
+  width                  Float?
+  height                 Float?
+  parentClientKey        String?  @map("parent_client_key")
+  owner                  String?
+  region                 String?
+  capacity               String?
+  tags                   String[] @default([])
+  customMetadata         Json     @default("{}") @map("custom_metadata")
+  isGroup                Boolean  @default(false) @map("is_group")
+  groupAccent            String?  @map("group_accent")
+  createdAt              DateTime @default(now()) @map("created_at")
+  updatedAt              DateTime @updatedAt @map("updated_at")
+
+  project       Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  outgoingEdges Edge[]  @relation("EdgeSource")
+  incomingEdges Edge[]  @relation("EdgeTarget")
+
+  @@unique([projectId, clientKey])
+  @@index([projectId])
+  @@index([projectId, category])
+  @@map("nodes")
+}
+
+model Edge {
+  id                      String   @id @default(uuid())
+  projectId               String   @map("project_id")
+  clientKey               String   @map("client_key")
+  sourceNodeId            String   @map("source_node_id")
+  targetNodeId            String   @map("target_node_id")
+  label                   String   @default("Depends on")
+  dependencyType          String   @default("sync") @map("dependency_type")
+  strength                String   @default("medium")
+  strengthScore           Int      @default(3) @map("strength_score")
+  propagationProbability  Float    @default(80) @map("propagation_probability")
+  propagationDelayMinutes Float    @default(2) @map("propagation_delay_minutes")
+  required                Boolean  @default(true)
+  description             String   @default("")
+  createdAt               DateTime @default(now()) @map("created_at")
+  updatedAt               DateTime @updatedAt @map("updated_at")
+
+  project    Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  sourceNode Node    @relation("EdgeSource", fields: [sourceNodeId], references: [id], onDelete: Cascade)
+  targetNode Node    @relation("EdgeTarget", fields: [targetNodeId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, clientKey])
+  @@unique([projectId, sourceNodeId, targetNodeId])
+  @@index([projectId])
+  @@index([sourceNodeId])
+  @@index([targetNodeId])
+  @@map("edges")
+}
+
+model Scenario {
+  id                   String                  @id @default(uuid())
+  projectId            String                  @map("project_id")
+  createdById          String?                 @map("created_by_id")
+  name                 String
+  description          String                  @default("")
+  triggerNodeIds       String[]                @map("trigger_node_ids")
+  failureMode          SimulationFailureMode   @default(COMPLETE_OUTAGE) @map("failure_mode")
+  severity             Float                   @default(1.0)
+  mode                 SimulationExecutionMode @default(DETERMINISTIC)
+  seed                 Int                     @default(42)
+  includeRecovery      Boolean                 @default(true) @map("include_recovery")
+  redundancyProtection Boolean                 @default(true) @map("redundancy_protection")
+  createdAt            DateTime                @default(now()) @map("created_at")
+  updatedAt            DateTime                @updatedAt @map("updated_at")
+
+  project        Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy      User?           @relation("ScenarioCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  simulationRuns SimulationRun[]
+
+  @@index([projectId, updatedAt(sort: Desc)])
+  @@map("scenarios")
+}
+
+model SimulationRun {
+  id                     String              @id @default(uuid())
+  projectId              String              @map("project_id")
+  scenarioId             String?             @map("scenario_id")
+  executedById           String?             @map("executed_by_id")
+  scenarioName           String              @map("scenario_name")
+  status                 SimulationRunStatus @default(COMPLETED)
+  jobId                  String?             @unique @map("job_id")
+  progress               Int                 @default(100)
+  isMonteCarlo           Boolean             @default(false) @map("is_monte_carlo")
+  configJson             Json                @map("config_json")
+  metricsJson            Json?               @map("metrics_json")
+  timelineJson           Json?               @map("timeline_json")
+  nodeOutcomesJson       Json?               @map("node_outcomes_json")
+  monteCarloJson         Json?               @map("monte_carlo_json")
+  assumptions            String[]            @default([])
+  affectedNodeIds        String[]            @default([]) @map("affected_node_ids")
+  cascadeDepth           Int                 @default(0) @map("cascade_depth")
+  truncatedBySafetyLimit Boolean             @default(false) @map("truncated_by_safety_limit")
+  summary                String              @default("")
+  errorMessage           String?             @map("error_message")
+  executedAt             DateTime            @default(now()) @map("executed_at")
+  completedAt            DateTime?           @map("completed_at")
+
+  project    Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  scenario   Scenario?         @relation(fields: [scenarioId], references: [id], onDelete: SetNull)
+  executedBy User?             @relation("SimulationExecutor", fields: [executedById], references: [id], onDelete: SetNull)
+  events     SimulationEvent[]
+
+  @@index([projectId, executedAt(sort: Desc)])
+  @@index([status])
+  @@map("simulation_runs")
+}
+
+model SimulationEvent {
+  id              String  @id @default(uuid())
+  simulationRunId String  @map("simulation_run_id")
+  stepIndex       Int     @map("step_index")
+  timeMinutes     Float   @map("time_minutes")
+  type            String
+  nodeId          String  @map("node_id")
+  nodeLabel       String  @map("node_label")
+  fromStatus      String  @map("from_status")
+  toStatus        String  @map("to_status")
+  causedByNodeId  String? @map("caused_by_node_id")
+  causedByEdgeId  String? @map("caused_by_edge_id")
+  depth           Int     @default(0)
+  probabilityUsed Float?  @map("probability_used")
+  randomRoll      Float?  @map("random_roll")
+  message         String
+
+  simulationRun SimulationRun @relation(fields: [simulationRunId], references: [id], onDelete: Cascade)
+
+  @@index([simulationRunId, stepIndex])
+  @@map("simulation_events")
+}
+
+model ProjectSnapshot {
+  id          String   @id @default(uuid())
+  projectId   String   @map("project_id")
+  createdById String?  @map("created_by_id")
+  name        String
+  description String?
+  nodeCount   Int      @map("node_count")
+  edgeCount   Int      @map("edge_count")
+  nodesJson   Json     @map("nodes_json")
+  edgesJson   Json     @map("edges_json")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy User?   @relation("SnapshotCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([projectId, createdAt(sort: Desc)])
+  @@map("project_snapshots")
+}
+
+model ActivityLog {
+  id          String   @id @default(uuid())
+  workspaceId String   @map("workspace_id")
+  projectId   String?  @map("project_id")
+  actorUserId String?  @map("actor_user_id")
+  action      String
+  projectName String   @map("project_name")
+  details     String
+  metadata    Json     @default("{}")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  project   Project?  @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  actor     User?     @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, createdAt(sort: Desc)])
+  @@index([projectId, createdAt(sort: Desc)])
+  @@map("activity_logs")
+}
