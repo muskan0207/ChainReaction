@@ -4,8 +4,8 @@ WORKDIR /app
 
 RUN apk add --no-cache openssl
 
-COPY package.json package-lock.json* ./
-RUN npm install --no-audit --no-fund
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
 
 COPY tsconfig.json tsconfig.build.json nest-cli.json ./
 COPY prisma ./prisma
@@ -24,6 +24,7 @@ RUN apk add --no-cache openssl
 COPY --from=builder /app/package.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/prisma ./prisma
+COPY --from=builder /app/src/modules/auth/password.util.ts ./src/modules/auth/password.util.ts
 COPY --from=builder /app/dist ./dist
 
 EXPOSE 4000

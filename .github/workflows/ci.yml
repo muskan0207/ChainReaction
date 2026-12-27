@@ -15,7 +15,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci || npm install
+          cache: npm
+      - run: npm ci
       - run: npm run lint
       - run: npm test
       - run: npm run build
@@ -31,8 +32,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci || npm install
-      - run: npx prisma validate
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - name: Validate Prisma schema
+        env:
+          # Safe non-production placeholder URL required by Prisma CLI schema validation (avoids P1012).
+          # No database connection is established during `prisma validate`.
+          DATABASE_URL: postgresql://ci_validate:ci_validate@127.0.0.1:5432/chainreaction_ci?schema=public
+        run: npx prisma validate
       - run: npx prisma generate
       - run: npm run typecheck
       - run: npm test
@@ -47,6 +55,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci || npm install
+          cache: npm
+      - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test

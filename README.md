@@ -126,7 +126,7 @@ docker compose up -d postgres redis
 # 2. Setup and start NestJS backend
 cd backend
 cp .env.example .env
-npm install
+npm ci
 npx prisma generate
 npx prisma migrate dev
 SEED_ADMIN_PASSWORD="StrongLocalPass!2026" npm run prisma:seed
@@ -134,7 +134,7 @@ npm run start:dev
 
 # 3. In a second terminal at repo root, start the React frontend connected to NestJS
 cd ..
-npm install
+npm ci
 VITE_API_BASE_URL=http://localhost:4000/api/v1 npm run dev
 ```
 
@@ -181,7 +181,10 @@ npm run lint
 npm run build
 
 # Backend auth, security, RBAC, isolation, concurrency & simulation tests
-cd backend && npm test && npm run typecheck && npm run build
+cd backend && npm ci && npx prisma generate && npm test && npm run typecheck && npm run build
+
+# Optional Prisma schema check without a live database (safe non-production URL)
+cd backend && DATABASE_URL="postgresql://ci_validate:ci_validate@127.0.0.1:5432/chainreaction_ci?schema=public" npx prisma validate
 
 # Playwright End-to-End tests (install Chromium once locally)
 npx playwright install chromium
@@ -194,8 +197,8 @@ npm run test:e2e
 
 1. Provision managed PostgreSQL 16 (with SSL) and managed Redis 7.
 2. Set strong 32+ character `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` values, explicit `CORS_ORIGINS`, `COOKIE_SECURE=true`, `DATABASE_URL`, and optional `GEMINI_API_KEY`.
-3. Build and deploy `backend/Dockerfile` — container startup runs `npx prisma migrate deploy && node dist/main.js`.
-4. Build `Dockerfile` with `--build-arg VITE_API_BASE_URL=https://api.yourdomain.com/api/v1` and serve via Nginx or a CDN.
+3. Build and deploy `backend/Dockerfile` (installs dependencies via `npm ci` using `backend/package-lock.json`, compiles `src/` into `dist/main.js`, and runs `npx prisma migrate deploy && node dist/main.js` on startup). For non-Docker deployments, run `npm ci && npx prisma generate && npm run build && npx prisma migrate deploy && npm run start:prod` inside `backend/`.
+4. Build `Dockerfile` (installs dependencies via `npm ci` using root `package-lock.json`) with `--build-arg VITE_API_BASE_URL=https://api.yourdomain.com/api/v1` and serve via Nginx or a CDN. For standalone local preview mode without Docker, run `npm ci && npm run build && NODE_ENV=production npm start` (serves `dist/` and `/api/*` via `server.ts` on port `3000`).
 5. Configure orchestrator health checks against `/api/v1/health` (liveness) and `/api/v1/health/ready` (PostgreSQL + Redis readiness).
 
 ---
