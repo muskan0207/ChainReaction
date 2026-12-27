@@ -42,15 +42,23 @@ export function TemplatesPage() {
     });
   }, [search, domain]);
 
-  const handleUseTemplate = (template: SystemTemplate) => {
-    const project = createFromTemplate(template.id);
-    if (!project) return;
-    pushToast({
-      title: 'Project created from template',
-      description: `Loaded "${project.name}" into the workspace.`,
-      tone: 'success',
-    });
-    navigate(`/app/workspace/${project.id}`);
+  const handleUseTemplate = async (template: SystemTemplate) => {
+    try {
+      const project = await createFromTemplate(template.id);
+      if (!project) return;
+      pushToast({
+        title: 'Project created from template',
+        description: `Loaded "${project.name}" into the workspace.`,
+        tone: 'success',
+      });
+      navigate(`/app/workspace/${project.id}`);
+    } catch (err) {
+      pushToast({
+        title: 'Unable to create project',
+        description: err instanceof Error ? err.message : 'Backend rejected template creation.',
+        tone: 'danger',
+      });
+    }
   };
 
   return (

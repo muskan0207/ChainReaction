@@ -174,11 +174,19 @@ export class WorkspacesService {
       throw new ForbiddenException('This invitation was issued for a different email address.');
     }
 
+    const now = new Date();
     const membership = await this.prisma.$transaction(async (tx) => {
-      await tx.workspaceInvitation.update({
-        where: { id: invitation.id },
-        data: { acceptedAt: new Date() },
+      const claimed = await tx.workspaceInvitation.updateMany({
+        where: {
+          id: invitation.id,
+          acceptedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: { acceptedAt: now },
       });
+      if (claimed.count === 0) {
+        throw new NotFoundException('Invitation not found or already used.');
+      }
 
       return tx.workspaceMember.upsert({
         where: {

@@ -13,7 +13,9 @@ import {
   setApiBaseUrl,
   type BackendHealthStatus,
 } from '../services/apiClient';
+import { useCollaborationStore } from './useCollaborationStore';
 import { useProjectStore } from './useProjectStore';
+import { useSimulationStore } from './useSimulationStore';
 
 export interface AuthUserProfile {
   id: string;
@@ -73,6 +75,14 @@ interface AuthStoreState {
   getActiveRole: () => WorkspaceRole | null;
 }
 
+let authEpoch = 0;
+
+function resetSessionDataToLocal(): void {
+  authEpoch += 1;
+  useCollaborationStore.getState().disconnect();
+  useProjectStore.getState().restoreLocalWorkspace();
+}
+
 export const useAuthStore = create<AuthStoreState>((set, get) => ({
   persistenceMode: getApiBaseUrl() ? 'api' : 'local',
   apiBaseUrl: getApiBaseUrl(),
@@ -103,6 +113,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
         members: [],
         sessions: [],
       });
+      resetSessionDataToLocal();
       return probeBackendHealth('');
     }
 
@@ -129,7 +140,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
       sessions: [],
       authError: null,
     });
-    useProjectStore.getState().restoreLocalWorkspace();
+    resetSessionDataToLocal();
   },
 
   checkBackendHealth: async () => {
@@ -146,25 +157,41 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
 
   restoreSession: async () => {
     if (!get().apiBaseUrl) return false;
+    const epoch = ++authEpoch;
     try {
       const data = await apiRequest<AuthResponse>('/auth/refresh', {
         method: 'POST',
         body: JSON.stringify({}),
         skipAuthRefresh: true,
       });
+      if (epoch !== authEpoch) return false;
+
       setAccessToken(data.accessToken);
       const firstWs = data.workspaces[0]?.id ?? null;
+      useCollaborationStore.getState().disconnect();
       set({
         persistenceMode: 'api',
         user: data.user,
         workspaces: data.workspaces,
         activeWorkspaceId: firstWs,
+        members: [],
+        sessions: [],
       });
       if (firstWs) {
         await Promise.all([
           get().refreshWorkspaceMembers(),
           useProjectStore.getState().syncFromApiWorkspace(firstWs),
         ]);
+      } else {
+        useSimulationStore.getState().resetForRemoteWorkspace('');
+        useProjectStore.setState({
+          projects: [],
+          activities: [],
+          snapshotsByProject: {},
+          remoteWorkspaceId: null,
+          saveStatus: 'saved',
+          saveError: null,
+        });
       }
       return true;
     } catch {
@@ -173,6 +200,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
   },
 
   register: async (input) => {
+    const epoch = ++authEpoch;
     set({ authLoading: true, authError: null });
     try {
       const data = await apiRequest<AuthResponse>('/auth/register', {
@@ -180,30 +208,40 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
         body: JSON.stringify(input),
         skipAuthRefresh: true,
       });
+      if (epoch !== authEpoch) return;
+
       setAccessToken(data.accessToken);
       const firstWs = data.workspaces[0]?.id ?? null;
+      useCollaborationStore.getState().disconnect();
       set({
         persistenceMode: 'api',
         user: data.user,
         workspaces: data.workspaces,
         activeWorkspaceId: firstWs,
+        members: [],
+        sessions: [],
         authLoading: false,
       });
       await Promise.all([
         get().refreshWorkspaceMembers(),
         get().refreshSessions(),
-        firstWs ? useProjectStore.getState().syncFromApiWorkspace(firstWs) : Promise.resolve(),
+        firstWs
+          ? useProjectStore.getState().syncFromApiWorkspace(firstWs)
+          : Promise.resolve(),
       ]);
     } catch (err) {
-      set({
-        authLoading: false,
-        authError: err instanceof Error ? err.message : 'Registration failed.',
-      });
+      if (epoch === authEpoch) {
+        set({
+          authLoading: false,
+          authError: err instanceof Error ? err.message : 'Registration failed.',
+        });
+      }
       throw err;
     }
   },
 
   login: async (input) => {
+    const epoch = ++authEpoch;
     set({ authLoading: true, authError: null });
     try {
       const data = await apiRequest<AuthResponse>('/auth/login', {
@@ -211,25 +249,34 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
         body: JSON.stringify(input),
         skipAuthRefresh: true,
       });
+      if (epoch !== authEpoch) return;
+
       setAccessToken(data.accessToken);
       const firstWs = data.workspaces[0]?.id ?? null;
+      useCollaborationStore.getState().disconnect();
       set({
         persistenceMode: 'api',
         user: data.user,
         workspaces: data.workspaces,
         activeWorkspaceId: firstWs,
+        members: [],
+        sessions: [],
         authLoading: false,
       });
       await Promise.all([
         get().refreshWorkspaceMembers(),
         get().refreshSessions(),
-        firstWs ? useProjectStore.getState().syncFromApiWorkspace(firstWs) : Promise.resolve(),
+        firstWs
+          ? useProjectStore.getState().syncFromApiWorkspace(firstWs)
+          : Promise.resolve(),
       ]);
     } catch (err) {
-      set({
-        authLoading: false,
-        authError: err instanceof Error ? err.message : 'Sign-in failed.',
-      });
+      if (epoch === authEpoch) {
+        set({
+          authLoading: false,
+          authError: err instanceof Error ? err.message : 'Sign-in failed.',
+        });
+      }
       throw err;
     }
   },
@@ -247,8 +294,9 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
         activeWorkspaceId: null,
         members: [],
         sessions: [],
+        authError: null,
       });
-      useProjectStore.getState().restoreLocalWorkspace();
+      resetSessionDataToLocal();
     }
   },
 
@@ -265,13 +313,17 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
         activeWorkspaceId: null,
         members: [],
         sessions: [],
+        authError: null,
       });
-      useProjectStore.getState().restoreLocalWorkspace();
+      resetSessionDataToLocal();
     }
   },
 
   setActiveWorkspace: async (workspaceId) => {
-    set({ activeWorkspaceId: workspaceId });
+    if (!workspaceId) return;
+    authEpoch += 1;
+    useCollaborationStore.getState().disconnect();
+    set({ activeWorkspaceId: workspaceId, members: [] });
     await Promise.all([
       get().refreshWorkspaceMembers(),
       useProjectStore.getState().syncFromApiWorkspace(workspaceId),
@@ -280,27 +332,53 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
 
   refreshWorkspaceMembers: async () => {
     const wsId = get().activeWorkspaceId;
-    if (!wsId || !get().user) return;
+    const userId = get().user?.id;
+    if (!wsId || !userId) return;
+    const epoch = authEpoch;
     try {
       const members = await apiRepository.listMembers(wsId);
+      if (
+        epoch !== authEpoch ||
+        get().activeWorkspaceId !== wsId ||
+        get().user?.id !== userId
+      ) {
+        return;
+      }
       set({ members });
     } catch {
-      // Handled gracefully
+      // Non-blocking secondary panel refresh
     }
   },
 
   refreshSessions: async () => {
-    if (!get().user) return;
+    const userId = get().user?.id;
+    if (!userId) return;
+    const epoch = authEpoch;
     try {
       const sessions = await apiRequest<UserSessionRecord[]>('/users/me/sessions');
+      if (epoch !== authEpoch || get().user?.id !== userId) return;
       set({ sessions });
     } catch {
-      // Handled gracefully
+      // Non-blocking secondary panel refresh
     }
   },
 
   revokeSession: async (sessionId) => {
+    const isCurrent = get().sessions.some((s) => s.id === sessionId && s.isCurrent);
     await apiRequest(`/users/me/sessions/${sessionId}`, { method: 'DELETE' });
+    if (isCurrent) {
+      setAccessToken(null);
+      set({
+        user: null,
+        workspaces: [],
+        activeWorkspaceId: null,
+        members: [],
+        sessions: [],
+        authError: null,
+      });
+      resetSessionDataToLocal();
+      return;
+    }
     await get().refreshSessions();
   },
 

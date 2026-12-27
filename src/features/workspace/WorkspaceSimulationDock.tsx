@@ -216,34 +216,42 @@ export function WorkspaceSimulationDock({
     setIsPlaying(true);
   };
 
-  const handleSaveScenario = () => {
+  const handleSaveScenario = async () => {
     if (triggerIds.length === 0) return;
     const triggerNames = triggerIds
       .map((id) => systemNodes.find((n) => n.id === id)?.data.label ?? id)
       .slice(0, 2)
       .join(' + ');
-    const saved = saveScenario(
-      {
-        projectId: project.id,
-        name: `${triggerNames} — ${failureMode.replace('-', ' ')}`,
-        description: `Workspace scenario (${execMode}, seed ${seed}, severity ${Math.round(
-          severity * 100
-        )}%).`,
-        triggerNodeIds: triggerIds,
-        failureMode,
-        severity,
-        mode: execMode,
-        seed,
-        includeRecovery,
-        redundancyProtection,
-      },
-      project.name
-    );
-    pushToast({
-      title: 'Scenario saved',
-      description: `Saved "${saved.name}" for comparison and reporting.`,
-      tone: 'success',
-    });
+    try {
+      const saved = await saveScenario(
+        {
+          projectId: project.id,
+          name: `${triggerNames} — ${failureMode.replace('-', ' ')}`,
+          description: `Workspace scenario (${execMode}, seed ${seed}, severity ${Math.round(
+            severity * 100
+          )}%).`,
+          triggerNodeIds: triggerIds,
+          failureMode,
+          severity,
+          mode: execMode,
+          seed,
+          includeRecovery,
+          redundancyProtection,
+        },
+        project.name
+      );
+      pushToast({
+        title: 'Scenario saved',
+        description: `Saved "${saved.name}" for comparison and reporting.`,
+        tone: 'success',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Unable to save scenario',
+        description: err instanceof Error ? err.message : 'Persistence request failed.',
+        tone: 'danger',
+      });
+    }
   };
 
   const toggleTrigger = (id: string) => {

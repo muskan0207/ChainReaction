@@ -210,10 +210,12 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
   const allProjects = useProjectStore((s) => s.projects);
   const createProject = useProjectStore((s) => s.createProject);
   const saveStatus = useProjectStore((s) => s.saveStatus);
+  const saveError = useProjectStore((s) => s.saveError);
   const saveProjectGraph = useProjectStore((s) => s.saveProjectGraph);
   const markUnsaved = useProjectStore((s) => s.markUnsaved);
   const updateProjectMetadata = useProjectStore((s) => s.updateProjectMetadata);
   const listSnapshots = useProjectStore((s) => s.listSnapshots);
+  const loadSnapshots = useProjectStore((s) => s.loadSnapshots);
   const createSnapshot = useProjectStore((s) => s.createSnapshot);
   const restoreSnapshot = useProjectStore((s) => s.restoreSnapshot);
   const deleteSnapshot = useProjectStore((s) => s.deleteSnapshot);
@@ -278,11 +280,32 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
   );
 
   const loadedProjectIdRef = useRef<string>(project.id);
+  const projectIdRef = useRef<string>(project.id);
   const autoSaveTimerRef = useRef<number | null>(null);
+  const pendingSaveRef = useRef<{
+    projectId: string;
+    nodes: GraphNode[];
+    edges: GraphEdge[];
+  } | null>(null);
   const nodesRef = useRef(nodes);
   const edgesRef = useRef(edges);
   nodesRef.current = nodes;
   edgesRef.current = edges;
+  projectIdRef.current = project.id;
+
+  const autoSaveRef = useRef(preferences.autoSave);
+  autoSaveRef.current = preferences.autoSave;
+
+  const flushPendingSave = useCallback((): Promise<boolean> | null => {
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    const pending = pendingSaveRef.current;
+    if (!pending) return null;
+    pendingSaveRef.current = null;
+    return saveProjectGraph(pending.projectId, pending.nodes, pending.edges, false);
+  }, [saveProjectGraph]);
 
   const domainNodes = useMemo(() => toDomainNodes(nodes), [nodes]);
   const domainEdges = useMemo(() => toDomainEdges(edges), [edges]);
@@ -291,9 +314,37 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
     [domainNodes, domainEdges]
   );
 
-  // Reset editor state cleanly when switching between projects
+  // Connect real-time Socket.IO collaboration when signed into NestJS backend
+  const persistenceMode = useAuthStore((s) => s.persistenceMode);
+  const authUser = useAuthStore((s) => s.user);
+  const activeRole = useAuthStore((s) => s.getActiveRole());
+  const isReadOnlyViewer = persistenceMode === 'api' && Boolean(authUser) && activeRole === 'VIEWER';
+  const isReadOnlyViewerRef = useRef(isReadOnlyViewer);
+  isReadOnlyViewerRef.current = isReadOnlyViewer;
+
+  // Load authoritative snapshots on initial mount
+  useEffect(() => {
+    void loadSnapshots(project.id)
+      .then((list) => {
+        if (projectIdRef.current === project.id) setSnapshots(list);
+      })
+      .catch(() => {
+        // Error surfaced in store and when snapshots modal opens
+      });
+  }, [project.id, loadSnapshots]);
+
+  // Reset editor state cleanly when switching between projects (flushing pending autosave first)
   useEffect(() => {
     if (loadedProjectIdRef.current !== project.id) {
+      if (autoSaveRef.current && !isReadOnlyViewerRef.current) {
+        void flushPendingSave();
+      } else {
+        if (autoSaveTimerRef.current) {
+          window.clearTimeout(autoSaveTimerRef.current);
+          autoSaveTimerRef.current = null;
+        }
+        pendingSaveRef.current = null;
+      }
       loadedProjectIdRef.current = project.id;
       setNodes(toFlowNodes(project.nodes));
       setEdges(toFlowEdges(project.edges));
@@ -313,14 +364,21 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
     setNodes,
     setEdges,
     listSnapshots,
+    loadSnapshots,
+    flushPendingSave,
     clearSelection,
     clearHighlight,
     reactFlow,
   ]);
 
-  // Unsaved changes browser navigation protection
+  // Unsaved / in-flight / failed changes browser navigation protection
   useEffect(() => {
-    if (saveStatus !== 'unsaved') return undefined;
+    const needsGuard =
+      saveStatus === 'unsaved' ||
+      saveStatus === 'saving' ||
+      saveStatus === 'error' ||
+      pendingSaveRef.current !== null;
+    if (!needsGuard) return undefined;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = '';
@@ -329,11 +387,7 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [saveStatus]);
 
-  // Connect real-time Socket.IO collaboration when signed into NestJS backend
-  const persistenceMode = useAuthStore((s) => s.persistenceMode);
-  const authUser = useAuthStore((s) => s.user);
-  const activeRole = useAuthStore((s) => s.getActiveRole());
-  const isReadOnlyViewer = persistenceMode === 'api' && Boolean(authUser) && activeRole === 'VIEWER';
+  // Collaboration store bindings
   const connectCollab = useCollaborationStore((s) => s.connectToProject);
   const disconnectCollab = useCollaborationStore((s) => s.disconnect);
   const sendCursor = useCollaborationStore((s) => s.sendCursor);
@@ -366,25 +420,42 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
     pushToast,
   ]);
 
+  // Flush any pending 420ms debounced autosave on unmount so edits are never lost on navigation
   useEffect(() => {
     return () => {
-      if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
+      if (autoSaveRef.current && !isReadOnlyViewerRef.current) {
+        void flushPendingSave();
+      } else if (autoSaveTimerRef.current) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+        pendingSaveRef.current = null;
+      }
     };
-  }, []);
+  }, [flushPendingSave]);
 
   const schedulePersist = useCallback(
     (nextDomainNodes: GraphNode[], nextDomainEdges: GraphEdge[]) => {
+      const targetProjectId = projectIdRef.current;
+      pendingSaveRef.current = {
+        projectId: targetProjectId,
+        nodes: nextDomainNodes,
+        edges: nextDomainEdges,
+      };
       markUnsaved();
       if (autoSaveTimerRef.current) {
         window.clearTimeout(autoSaveTimerRef.current);
       }
-      if (preferences.autoSave) {
+      if (preferences.autoSave && !isReadOnlyViewerRef.current) {
         autoSaveTimerRef.current = window.setTimeout(() => {
-          saveProjectGraph(project.id, nextDomainNodes, nextDomainEdges, false);
+          autoSaveTimerRef.current = null;
+          const pending = pendingSaveRef.current;
+          if (!pending || pending.projectId !== targetProjectId) return;
+          pendingSaveRef.current = null;
+          void saveProjectGraph(pending.projectId, pending.nodes, pending.edges, false);
         }, 420);
       }
     },
-    [markUnsaved, preferences.autoSave, project.id, saveProjectGraph]
+    [markUnsaved, preferences.autoSave, saveProjectGraph]
   );
 
   /**
@@ -461,7 +532,9 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
           (c.type === 'dimensions' && c.resizing === false)
       );
       if (finishedGeometry) {
+        const scheduledProjectId = loadedProjectIdRef.current;
         window.setTimeout(() => {
+          if (loadedProjectIdRef.current !== scheduledProjectId) return;
           const dNodes = toDomainNodes(nodesRef.current);
           const dEdges = toDomainEdges(edgesRef.current);
           setHistory((prev) => pushGraphHistory(prev, dNodes, dEdges, 'Move / Resize'));
@@ -1115,39 +1188,73 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
   );
 
   // Manual save
-  const handleSaveNow = useCallback(() => {
-    if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
+  const handleSaveNow = useCallback(async (): Promise<boolean> => {
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    pendingSaveRef.current = null;
     const dNodes = toDomainNodes(nodesRef.current);
     const dEdges = toDomainEdges(edgesRef.current);
-    saveProjectGraph(project.id, dNodes, dEdges, true);
-    pushToast({
-      title: 'Topology saved',
-      description: `Persisted "${project.name}" (${dNodes.length} nodes, ${dEdges.length} edges).`,
-      tone: 'success',
-    });
+    const ok = await saveProjectGraph(project.id, dNodes, dEdges, true);
+    if (ok) {
+      pushToast({
+        title: 'Topology saved',
+        description: `Persisted "${project.name}" (${dNodes.length} nodes, ${dEdges.length} edges).`,
+        tone: 'success',
+      });
+    } else {
+      pushToast({
+        title: 'Save failed',
+        description:
+          useProjectStore.getState().saveError ||
+          `Unable to save "${project.name}". Your local edits are still on canvas.`,
+        tone: 'danger',
+      });
+    }
+    return ok;
   }, [project.id, project.name, pushToast, saveProjectGraph]);
 
   // Export JSON v2 / PNG / SVG & Import JSON
-  const handleExportJson = useCallback(() => {
-    const dNodes = toDomainNodes(nodesRef.current);
-    const dEdges = toDomainEdges(edgesRef.current);
-    saveProjectGraph(project.id, dNodes, dEdges, false);
-    const json = exportProjectJson(project.id);
-    if (!json) return;
+  const handleExportJson = useCallback(async () => {
+    try {
+      if (autoSaveTimerRef.current) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      pendingSaveRef.current = null;
+      const dNodes = toDomainNodes(nodesRef.current);
+      const dEdges = toDomainEdges(edgesRef.current);
+      const savedOk = await saveProjectGraph(project.id, dNodes, dEdges, false);
+      if (!savedOk && persistenceMode === 'api') {
+        throw new Error(
+          useProjectStore.getState().saveError ||
+            'Could not save latest edits before exporting.'
+        );
+      }
+      const json = await exportProjectJson(project.id);
+      if (!json) return;
 
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.chainreaction.v2.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    pushToast({
-      title: 'Exported JSON (Schema v2)',
-      description: 'Includes project metadata, components, edges, and snapshots.',
-      tone: 'success',
-    });
-  }, [exportProjectJson, project.id, project.name, pushToast, saveProjectGraph]);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.chainreaction.v2.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      pushToast({
+        title: 'Exported JSON (Schema v2)',
+        description: 'Includes authoritative project metadata, components, edges, and snapshots.',
+        tone: 'success',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Export failed',
+        description: err instanceof Error ? err.message : 'Unable to export project JSON.',
+        tone: 'danger',
+      });
+    }
+  }, [exportProjectJson, persistenceMode, project.id, project.name, pushToast, saveProjectGraph]);
 
   const handleExportImage = useCallback(
     async (format: 'png' | 'svg') => {
@@ -1207,7 +1314,7 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
     try {
       validateImportFileSize(file);
       const text = await file.text();
-      const { importedCount, firstProjectId, warnings } = importAllData(text);
+      const { importedCount, firstProjectId, warnings } = await importAllData(text);
       pushToast({
         title: 'Import validated & loaded',
         description:
@@ -1231,43 +1338,81 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
   };
 
   // Snapshots handlers
-  const handleCreateSnapshot = (name: string, description: string) => {
+  const handleCreateSnapshot = async (name: string, description: string) => {
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    pendingSaveRef.current = null;
     const dNodes = toDomainNodes(nodesRef.current);
     const dEdges = toDomainEdges(edgesRef.current);
-    const snap = createSnapshot(project.id, name, description, {
-      nodes: dNodes,
-      edges: dEdges,
-    });
-    if (snap) {
-      setSnapshots(listSnapshots(project.id));
+    try {
+      const snap = await createSnapshot(project.id, name, description, {
+        nodes: dNodes,
+        edges: dEdges,
+      });
+      if (snap) {
+        setSnapshots(listSnapshots(project.id));
+        pushToast({
+          title: 'Snapshot saved',
+          description: `Saved "${snap.name}" (${snap.nodeCount} components).`,
+          tone: 'success',
+        });
+      }
+    } catch (err) {
       pushToast({
-        title: 'Snapshot saved',
-        description: `Saved "${snap.name}" (${snap.nodeCount} components).`,
-        tone: 'success',
+        title: 'Unable to save snapshot',
+        description: err instanceof Error ? err.message : 'Persistence request failed.',
+        tone: 'danger',
       });
     }
   };
 
-  const handleRestoreSnapshot = (snapshotId: string) => {
-    const restored = restoreSnapshot(project.id, snapshotId);
-    if (!restored) return;
-    commitGraph(restored.nodes, restored.edges, 'Restore Snapshot');
-    setSnapshotsOpen(false);
-    clearSelection();
-    window.setTimeout(() => {
-      reactFlow.fitView({ padding: 0.18, duration: 220 });
-    }, 45);
-    pushToast({
-      title: 'Snapshot restored',
-      description: 'Previous topology loaded. You can still Undo if needed.',
-      tone: 'success',
-    });
+  const handleRestoreSnapshot = async (snapshotId: string) => {
+    try {
+      if (autoSaveTimerRef.current) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      pendingSaveRef.current = null;
+      const restored = await restoreSnapshot(project.id, snapshotId);
+      if (!restored) return;
+      setNodes(toFlowNodes(restored.nodes));
+      setEdges(toFlowEdges(restored.edges));
+      setHistory((prev) =>
+        pushGraphHistory(prev, restored.nodes, restored.edges, 'Restore Snapshot')
+      );
+      setSnapshotsOpen(false);
+      clearSelection();
+      window.setTimeout(() => {
+        reactFlow.fitView({ padding: 0.18, duration: 220 });
+      }, 45);
+      pushToast({
+        title: 'Snapshot restored',
+        description: 'Previous topology loaded from authoritative storage.',
+        tone: 'success',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Unable to restore snapshot',
+        description: err instanceof Error ? err.message : 'Persistence request failed.',
+        tone: 'danger',
+      });
+    }
   };
 
-  const handleDeleteSnapshot = (snapshotId: string) => {
-    if (deleteSnapshot(snapshotId, project.id)) {
-      setSnapshots(listSnapshots(project.id));
-      pushToast({ title: 'Snapshot removed', tone: 'neutral' });
+  const handleDeleteSnapshot = async (snapshotId: string) => {
+    try {
+      if (await deleteSnapshot(snapshotId, project.id)) {
+        setSnapshots(listSnapshots(project.id));
+        pushToast({ title: 'Snapshot removed', tone: 'neutral' });
+      }
+    } catch (err) {
+      pushToast({
+        title: 'Unable to delete snapshot',
+        description: err instanceof Error ? err.message : 'Persistence request failed.',
+        tone: 'danger',
+      });
     }
   };
 
@@ -1443,11 +1588,27 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
     [setSelection]
   );
 
-  const handleSelectProject = (targetId: string) => {
+  const handleSelectProject = async (targetId: string) => {
     if (targetId === project.id) return;
-    if (saveStatus === 'unsaved' && !preferences.autoSave) {
+    if ((saveStatus === 'unsaved' || pendingSaveRef.current) && !preferences.autoSave) {
       setPendingProjectSwitchId(targetId);
       return;
+    }
+    if (preferences.autoSave && !isReadOnlyViewer) {
+      const flushPromise = flushPendingSave();
+      if (flushPromise) {
+        const ok = await flushPromise;
+        if (!ok) {
+          pushToast({
+            title: 'Could not save before switching',
+            description:
+              useProjectStore.getState().saveError ||
+              'Resolve save errors before switching projects.',
+            tone: 'danger',
+          });
+          return;
+        }
+      }
     }
     navigate(`/app/workspace/${targetId}`);
   };
@@ -1482,6 +1643,7 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
         project={project}
         allProjects={allProjects}
         saveStatus={saveStatus}
+        saveError={saveError}
         canUndo={canUndoHistory(history)}
         canRedo={canRedoHistory(history)}
         canGroup={groupableSelectedIds.length >= 2}
@@ -1493,14 +1655,22 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
         showMiniMap={preferences.showMiniMap}
         showLibrary={showLibrary}
         showInspector={showInspector}
-        onSelectProject={handleSelectProject}
-        onRenameProject={(nextName) => {
-          updateProjectMetadata(project.id, { name: nextName });
-          pushToast({
-            title: 'Project renamed',
-            description: `Updated name to "${nextName}".`,
-            tone: 'success',
-          });
+        onSelectProject={(id) => void handleSelectProject(id)}
+        onRenameProject={async (nextName) => {
+          try {
+            await updateProjectMetadata(project.id, { name: nextName });
+            pushToast({
+              title: 'Project renamed',
+              description: `Updated name to "${nextName}".`,
+              tone: 'success',
+            });
+          } catch (err) {
+            pushToast({
+              title: 'Unable to rename project',
+              description: err instanceof Error ? err.message : 'Persistence request failed.',
+              tone: 'danger',
+            });
+          }
         }}
         onUndo={handleUndo}
         onRedo={handleRedo}
@@ -1515,12 +1685,22 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
           });
         }}
         onToggleAi={() => setAiOpen((v) => !v)}
-        onOpenSnapshots={() => {
+        onOpenSnapshots={async () => {
           setSnapshots(listSnapshots(project.id));
           setSnapshotsOpen(true);
+          try {
+            const list = await loadSnapshots(project.id);
+            setSnapshots(list);
+          } catch (err) {
+            pushToast({
+              title: 'Unable to load snapshots',
+              description: err instanceof Error ? err.message : 'Persistence request failed.',
+              tone: 'danger',
+            });
+          }
         }}
         onOpenShortcuts={() => setShortcutsOpen(true)}
-        onSaveNow={handleSaveNow}
+        onSaveNow={() => void handleSaveNow()}
         onZoomIn={() => reactFlow.zoomIn({ duration: 150 })}
         onZoomOut={() => reactFlow.zoomOut({ duration: 150 })}
         onFitView={() => reactFlow.fitView({ padding: 0.18, duration: 220 })}
@@ -1762,13 +1942,21 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
         open={metadataOpen}
         project={project}
         onClose={() => setMetadataOpen(false)}
-        onSave={(patch: { name: string; description: string; domain: ProjectDomain }) => {
-          updateProjectMetadata(project.id, patch);
-          pushToast({
-            title: 'Project metadata updated',
-            description: `Saved metadata for "${patch.name}".`,
-            tone: 'success',
-          });
+        onSave={async (patch: { name: string; description: string; domain: ProjectDomain }) => {
+          try {
+            await updateProjectMetadata(project.id, patch);
+            pushToast({
+              title: 'Project metadata updated',
+              description: `Saved metadata for "${patch.name}".`,
+              tone: 'success',
+            });
+          } catch (err) {
+            pushToast({
+              title: 'Unable to update metadata',
+              description: err instanceof Error ? err.message : 'Persistence request failed.',
+              tone: 'danger',
+            });
+          }
         }}
       />
 
@@ -1787,16 +1975,34 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
         simulationResult={
           activeSimulationRun?.projectId === project.id ? activeSimulationRun : null
         }
-        onApproveNewProject={(name, description, domain, newNodes, newEdges) => {
-          const created = createProject({ name, description, domain });
-          saveProjectGraph(created.id, newNodes, newEdges, true);
-          setAiOpen(false);
-          pushToast({
-            title: 'AI proposal approved',
-            description: `Created "${name}" with ${newNodes.length} components.`,
-            tone: 'success',
-          });
-          navigate(`/app/workspace/${created.id}`);
+        onApproveNewProject={async (name, description, domain, newNodes, newEdges) => {
+          try {
+            const created = await createProject({ name, description, domain });
+            const savedOk = await saveProjectGraph(created.id, newNodes, newEdges, true);
+            setAiOpen(false);
+            if (savedOk) {
+              pushToast({
+                title: 'AI proposal approved',
+                description: `Created "${name}" with ${newNodes.length} components.`,
+                tone: 'success',
+              });
+            } else {
+              pushToast({
+                title: 'Project created with save warning',
+                description:
+                  useProjectStore.getState().saveError ||
+                  'Initial graph topology could not be saved.',
+                tone: 'danger',
+              });
+            }
+            navigate(`/app/workspace/${created.id}`);
+          } catch (err) {
+            pushToast({
+              title: 'Unable to create AI project',
+              description: err instanceof Error ? err.message : 'Persistence request failed.',
+              tone: 'danger',
+            });
+          }
         }}
         onApproveMergeGraph={(addedNodes, addedEdges, summary) => {
           const currentNodes = toDomainNodes(nodesRef.current);
@@ -1818,29 +2024,37 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
             tone: 'success',
           });
         }}
-        onApproveScenarioProposal={(proposal) => {
-          saveScenario(
-            {
-              projectId: project.id,
-              name: proposal.name,
-              description: proposal.description,
-              triggerNodeIds: proposal.triggerNodeIds,
-              failureMode: proposal.failureMode,
-              severity: proposal.severity,
-              mode: 'deterministic',
-              seed: 42,
-              includeRecovery: true,
-              redundancyProtection: true,
-            },
-            project.name
-          );
-          setAiOpen(false);
-          pushToast({
-            title: 'Scenario proposal saved',
-            description: `Saved "${proposal.name}" — open Simulation Studio to run and compare.`,
-            tone: 'success',
-          });
-          navigate('/app/simulation');
+        onApproveScenarioProposal={async (proposal) => {
+          try {
+            await saveScenario(
+              {
+                projectId: project.id,
+                name: proposal.name,
+                description: proposal.description,
+                triggerNodeIds: proposal.triggerNodeIds,
+                failureMode: proposal.failureMode,
+                severity: proposal.severity,
+                mode: 'deterministic',
+                seed: 42,
+                includeRecovery: true,
+                redundancyProtection: true,
+              },
+              project.name
+            );
+            setAiOpen(false);
+            pushToast({
+              title: 'Scenario proposal saved',
+              description: `Saved "${proposal.name}" — open Simulation Studio to run and compare.`,
+              tone: 'success',
+            });
+            navigate('/app/simulation');
+          } catch (err) {
+            pushToast({
+              title: 'Unable to save scenario proposal',
+              description: err instanceof Error ? err.message : 'Persistence request failed.',
+              tone: 'danger',
+            });
+          }
         }}
       />
 
@@ -1850,8 +2064,9 @@ function WorkspaceEditorInner({ project }: WorkspaceEditorInnerProps) {
         description="Auto-save is currently disabled and this project has unsaved edits. Save before switching projects or discard your latest edits?"
         confirmLabel="Save & Switch"
         cancelLabel="Stay Here"
-        onConfirm={() => {
-          handleSaveNow();
+        onConfirm={async () => {
+          const ok = await handleSaveNow();
+          if (!ok) return;
           const next = pendingProjectSwitchId;
           setPendingProjectSwitchId(null);
           if (next) navigate(`/app/workspace/${next}`);
@@ -1893,13 +2108,22 @@ export function WorkspacePage() {
               <>
                 <button
                   type="button"
-                  onClick={() => {
-                    const created = createProject({
-                      name: 'Untitled System Graph',
-                      description: 'Interactive dependency topology.',
-                      domain: 'software',
-                    });
-                    navigate(`/app/workspace/${created.id}`);
+                  onClick={async () => {
+                    try {
+                      const created = await createProject({
+                        name: 'Untitled System Graph',
+                        description: 'Interactive dependency topology.',
+                        domain: 'software',
+                      });
+                      navigate(`/app/workspace/${created.id}`);
+                    } catch (err) {
+                      useWorkspaceStore.getState().pushToast({
+                        title: 'Unable to create project',
+                        description:
+                          err instanceof Error ? err.message : 'Persistence request failed.',
+                        tone: 'danger',
+                      });
+                    }
                   }}
                   className="rounded-lg bg-[#6366F1] px-4 py-2 text-xs font-medium text-white hover:bg-[#5558E6] transition-colors"
                 >

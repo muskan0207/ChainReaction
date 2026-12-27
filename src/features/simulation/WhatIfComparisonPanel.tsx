@@ -202,8 +202,17 @@ export function WhatIfComparisonPanel({
     setModLog([]);
   };
 
-  const handleApproveAndApply = () => {
-    saveProjectGraph(project.id, sandboxNodes, sandboxEdges, true);
+  const handleApproveAndApply = async () => {
+    const ok = await saveProjectGraph(project.id, sandboxNodes, sandboxEdges, true);
+    if (!ok) {
+      pushToast({
+        title: 'Unable to apply What-If changes',
+        description:
+          useProjectStore.getState().saveError || 'Failed to save proposed architecture.',
+        tone: 'danger',
+      });
+      return;
+    }
     setModLog([]);
     pushToast({
       title: 'What-If architecture promoted',

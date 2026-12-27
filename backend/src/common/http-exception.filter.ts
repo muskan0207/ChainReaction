@@ -54,9 +54,11 @@ export class GlobalHttpExceptionFilter implements ExceptionFilter {
       }
     }
 
+    const safePath = (request.path || request.url || '').split('?')[0];
+
     if (status >= 500) {
       this.logger.error(
-        `${request.method} ${request.url} -> ${status}`,
+        `${request.method} ${safePath} -> ${status}`,
         exception instanceof Error ? exception.stack : undefined,
         'GlobalHttpExceptionFilter'
       );
@@ -67,7 +69,7 @@ export class GlobalHttpExceptionFilter implements ExceptionFilter {
       code,
       message,
       ...(details ? { details } : {}),
-      path: request.url,
+      path: safePath,
       timestamp: new Date().toISOString(),
     });
   }

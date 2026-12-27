@@ -61,6 +61,7 @@ async function requestJson<T>(
       ...init,
       headers: {
         'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
         ...(init?.headers ?? {}),
       },
     });

@@ -161,11 +161,27 @@ export class AuthService {
     const nextRefreshHash = hashOpaqueToken(nextRefreshToken);
     const nextExpiresAt = new Date(Date.now() + REFRESH_TTL_DAYS * 86_400_000);
 
+    const now = new Date();
     const nextSession = await this.prisma.$transaction(async (tx) => {
-      await tx.session.update({
-        where: { id: existingSession.id },
-        data: { revokedAt: new Date(), lastUsedAt: new Date() },
+      const revoked = await tx.session.updateMany({
+        where: {
+          id: existingSession.id,
+          revokedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: { revokedAt: now, lastUsedAt: now },
       });
+
+      if (revoked.count === 0) {
+        // Concurrent rotation or reuse race detected: revoke the entire token family
+        await tx.session.updateMany({
+          where: { tokenFamily: existingSession.tokenFamily, revokedAt: null },
+          data: { revokedAt: now },
+        });
+        throw new UnauthorizedException(
+          'Refresh token reuse detected. All sessions in this family were revoked.'
+        );
+      }
 
       return tx.session.create({
         data: {

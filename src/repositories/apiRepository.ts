@@ -153,8 +153,18 @@ export const apiRepository = {
     });
   },
 
-  deleteProject(projectId: string): Promise<{ deleted: boolean }> {
-    return apiRequest<{ deleted: boolean }>(`/projects/${projectId}`, {
+  exportProjectV2(projectId: string): Promise<{
+    schemaVersion: number;
+    exportedAt: string;
+    application: string;
+    project: Project;
+    snapshots: ProjectSnapshot[];
+  }> {
+    return apiRequest(`/projects/${projectId}/export`);
+  },
+
+  deleteProject(projectId: string): Promise<{ deleted: boolean; id?: string }> {
+    return apiRequest<{ deleted: boolean; id?: string }>(`/projects/${projectId}`, {
       method: 'DELETE',
     });
   },
@@ -179,17 +189,23 @@ export const apiRepository = {
   createSnapshot(projectId: string, input: { name: string; description?: string }): Promise<ProjectSnapshot> {
     return apiRequest<ProjectSnapshot>(`/projects/${projectId}/snapshots`, {
       method: 'POST',
-      body: JSON.stringify(input),
+      body: JSON.stringify({
+        name: input.name,
+        ...(input.description !== undefined ? { description: input.description } : {}),
+      }),
     });
   },
 
-  restoreSnapshot(projectId: string, snapshotId: string) {
+  restoreSnapshot(
+    projectId: string,
+    snapshotId: string
+  ): Promise<{ projectId: string; version: number; updatedAt: string; nodes: GraphNode[]; edges: GraphEdge[] }> {
     return apiRequest(`/projects/${projectId}/snapshots/${snapshotId}/restore`, {
       method: 'POST',
     });
   },
 
-  deleteSnapshot(projectId: string, snapshotId: string) {
+  deleteSnapshot(projectId: string, snapshotId: string): Promise<{ deleted: boolean }> {
     return apiRequest(`/projects/${projectId}/snapshots/${snapshotId}`, {
       method: 'DELETE',
     });
@@ -200,88 +216,90 @@ export const apiRepository = {
     return apiRequest<Scenario[]>(`/projects/${projectId}/scenarios`);
   },
 
-  createScenario(projectId: string, input: Omit<Scenario, 'id' | 'projectId' | 'createdAt' | 'updatedAt'>): Promise<Scenario> {
+  createScenario(
+    projectId: string,
+    input: Omit<Scenario, 'id' | 'projectId' | 'createdAt' | 'updatedAt'>
+  ): Promise<Scenario> {
     return apiRequest<Scenario>(`/projects/${projectId}/scenarios`, {
       method: 'POST',
-      body: JSON.stringify(input),
+      body: JSON.stringify({
+        name: input.name,
+        description: input.description,
+        triggerNodeIds: input.triggerNodeIds,
+        failureMode: input.failureMode,
+        severity: input.severity,
+        mode: input.mode ?? 'deterministic',
+        seed: input.seed ?? 42,
+        includeRecovery: input.includeRecovery !== false,
+        redundancyProtection: input.redundancyProtection !== false,
+      }),
     });
   },
 
-  deleteScenario(projectId: string, scenarioId: string) {
+  deleteScenario(projectId: string, scenarioId: string): Promise<{ deleted: boolean }> {
     return apiRequest(`/projects/${projectId}/scenarios/${scenarioId}`, {
       method: 'DELETE',
     });
+  },
+
+  async listSimulationRuns(projectId: string): Promise<SimulationResult[]> {
+    const rawList = await apiRequest<Array<Record<string, unknown>>>(
+      `/projects/${projectId}/simulations`
+    );
+    if (!Array.isArray(rawList)) return [];
+    return rawList.map((raw) => normalizeSimulationRunResponse(raw, projectId));
   },
 
   async runAuthoritativeSimulation(
     projectId: string,
     config: SimulationConfig
   ): Promise<SimulationResult> {
+    const dtoPayload: Record<string, unknown> = {
+      scenarioName: config.scenarioName,
+      triggerNodeIds: config.triggerNodeIds,
+      failureMode: config.failureMode,
+      severity: config.severity,
+      mode: config.mode ?? 'deterministic',
+      seed: config.seed ?? 42,
+      includeRecovery: config.includeRecovery !== false,
+      redundancyProtection: config.redundancyProtection !== false,
+    };
+    if (config.scenarioId) {
+      dtoPayload.scenarioId = config.scenarioId;
+    }
+
     const raw = await apiRequest<Record<string, unknown>>(
       `/projects/${projectId}/simulations/run`,
       {
         method: 'POST',
-        body: JSON.stringify(config),
+        body: JSON.stringify(dtoPayload),
       }
     );
 
-    const rawStatus = String(raw.status ?? 'completed').toLowerCase();
-    const status: SimulationResult['status'] =
-      rawStatus === 'failed'
-        ? 'failed'
-        : rawStatus === 'planned'
-        ? 'planned'
-        : 'completed';
-
-    return {
-      id: String(raw.id),
-      scenarioId: String(raw.scenarioId ?? config.scenarioId ?? ''),
-      projectId: String(raw.projectId ?? projectId),
-      projectName:
-        typeof raw.projectName === 'string' ? raw.projectName : undefined,
-      scenarioName:
-        typeof raw.scenarioName === 'string'
-          ? raw.scenarioName
-          : config.scenarioName,
-      executedAt:
-        typeof raw.executedAt === 'string'
-          ? raw.executedAt
-          : new Date().toISOString(),
-      status,
-      config: (raw.config ?? raw.configJson ?? config) as SimulationConfig,
-      affectedNodeIds: Array.isArray(raw.affectedNodeIds)
-        ? (raw.affectedNodeIds as string[])
-        : [],
-      cascadeDepth: Number(raw.cascadeDepth ?? 0),
-      steps: Array.isArray(raw.steps)
-        ? (raw.steps as SimulationResult['steps'])
-        : [],
-      events: Array.isArray(raw.events)
-        ? (raw.events as SimulationResult['events'])
-        : undefined,
-      frames: Array.isArray(raw.frames)
-        ? (raw.frames as SimulationResult['frames'])
-        : undefined,
-      timeline: (raw.timeline ??
-        raw.timelineJson) as SimulationResult['timeline'],
-      nodeOutcomes: (raw.nodeOutcomes ??
-        raw.nodeOutcomesJson) as SimulationResult['nodeOutcomes'],
-      metrics: (raw.metrics ?? raw.metricsJson) as SimulationResult['metrics'],
-      assumptions: Array.isArray(raw.assumptions)
-        ? (raw.assumptions as string[])
-        : undefined,
-      truncatedBySafetyLimit: Boolean(raw.truncatedBySafetyLimit),
-      summary: String(raw.summary ?? ''),
-    };
+    return normalizeSimulationRunResponse(raw, projectId, config);
   },
 
   submitMonteCarloJob(
     projectId: string,
     payload: SimulationConfig & { iterations: number }
   ): Promise<BackgroundJobSubmission> {
+    const dtoPayload: Record<string, unknown> = {
+      scenarioName: payload.scenarioName,
+      triggerNodeIds: payload.triggerNodeIds,
+      failureMode: payload.failureMode,
+      severity: payload.severity,
+      mode: payload.mode ?? 'probabilistic',
+      seed: payload.seed ?? 42,
+      includeRecovery: payload.includeRecovery !== false,
+      redundancyProtection: payload.redundancyProtection !== false,
+      iterations: payload.iterations,
+    };
+    if (payload.scenarioId) {
+      dtoPayload.scenarioId = payload.scenarioId;
+    }
     return apiRequest<BackgroundJobSubmission>(`/projects/${projectId}/simulations/jobs`, {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify(dtoPayload),
     });
   },
 
@@ -296,3 +314,69 @@ export const apiRepository = {
     );
   },
 };
+
+function normalizeSimulationRunResponse(
+  raw: Record<string, unknown>,
+  fallbackProjectId: string,
+  fallbackConfig?: SimulationConfig
+): SimulationResult {
+  const rawStatus = String(raw.status ?? 'completed').toLowerCase();
+  const status: SimulationResult['status'] =
+    rawStatus === 'failed'
+      ? 'failed'
+      : rawStatus === 'planned'
+      ? 'planned'
+      : 'completed';
+
+  const configObj = (raw.config ?? raw.configJson ?? fallbackConfig) as
+    | (SimulationConfig & { projectVersion?: number })
+    | undefined;
+  const projectVersion =
+    typeof raw.projectVersion === 'number'
+      ? raw.projectVersion
+      : typeof configObj?.projectVersion === 'number'
+      ? configObj.projectVersion
+      : undefined;
+
+  return {
+    id: String(raw.id),
+    scenarioId: String(raw.scenarioId ?? fallbackConfig?.scenarioId ?? ''),
+    projectId: String(raw.projectId ?? fallbackProjectId),
+    projectName:
+      typeof raw.projectName === 'string' ? raw.projectName : undefined,
+    projectVersion,
+    scenarioName:
+      typeof raw.scenarioName === 'string'
+        ? raw.scenarioName
+        : fallbackConfig?.scenarioName,
+    executedAt:
+      typeof raw.executedAt === 'string'
+        ? raw.executedAt
+        : new Date().toISOString(),
+    status,
+    config: configObj,
+    affectedNodeIds: Array.isArray(raw.affectedNodeIds)
+      ? (raw.affectedNodeIds as string[])
+      : [],
+    cascadeDepth: Number(raw.cascadeDepth ?? 0),
+    steps: Array.isArray(raw.steps)
+      ? (raw.steps as SimulationResult['steps'])
+      : [],
+    events: Array.isArray(raw.events)
+      ? (raw.events as SimulationResult['events'])
+      : undefined,
+    frames: Array.isArray(raw.frames)
+      ? (raw.frames as SimulationResult['frames'])
+      : undefined,
+    timeline: (raw.timeline ??
+      raw.timelineJson) as SimulationResult['timeline'],
+    nodeOutcomes: (raw.nodeOutcomes ??
+      raw.nodeOutcomesJson) as SimulationResult['nodeOutcomes'],
+    metrics: (raw.metrics ?? raw.metricsJson) as SimulationResult['metrics'],
+    assumptions: Array.isArray(raw.assumptions)
+      ? (raw.assumptions as string[])
+      : undefined,
+    truncatedBySafetyLimit: Boolean(raw.truncatedBySafetyLimit),
+    summary: String(raw.summary ?? ''),
+  };
+}

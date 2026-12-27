@@ -8,6 +8,20 @@ interface StructuredLogEntry {
   meta?: Record<string, unknown>;
 }
 
+const SENSITIVE_PATTERNS: Array<[RegExp, string]> = [
+  [/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]'],
+  [/AIza[0-9A-Za-z\-_]{20,}/g, '[REDACTED_API_KEY]'],
+  [/\b(password|passwd|secret|accessToken|refreshToken|apiKey|authorization|cookie)\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1$2[REDACTED]'],
+];
+
+export function redactSensitiveText(input: unknown): string {
+  let text = String(input ?? '');
+  for (const [pattern, replacement] of SENSITIVE_PATTERNS) {
+    text = text.replace(pattern, replacement);
+  }
+  return text;
+}
+
 @Injectable()
 export class StructuredLoggerService implements LoggerService {
   private write(entry: StructuredLogEntry): void {
@@ -24,7 +38,7 @@ export class StructuredLoggerService implements LoggerService {
       timestamp: new Date().toISOString(),
       level: 'info',
       context,
-      message: String(message),
+      message: redactSensitiveText(message),
     });
   }
 
@@ -33,8 +47,11 @@ export class StructuredLoggerService implements LoggerService {
       timestamp: new Date().toISOString(),
       level: 'error',
       context,
-      message: String(message),
-      meta: trace && process.env.NODE_ENV !== 'production' ? { trace } : undefined,
+      message: redactSensitiveText(message),
+      meta:
+        trace && process.env.NODE_ENV !== 'production'
+          ? { trace: redactSensitiveText(trace) }
+          : undefined,
     });
   }
 
@@ -43,7 +60,7 @@ export class StructuredLoggerService implements LoggerService {
       timestamp: new Date().toISOString(),
       level: 'warn',
       context,
-      message: String(message),
+      message: redactSensitiveText(message),
     });
   }
 
@@ -53,7 +70,7 @@ export class StructuredLoggerService implements LoggerService {
       timestamp: new Date().toISOString(),
       level: 'debug',
       context,
-      message: String(message),
+      message: redactSensitiveText(message),
     });
   }
 }

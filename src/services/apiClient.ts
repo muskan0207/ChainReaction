@@ -29,6 +29,8 @@ export class ApiRequestError extends Error {
 }
 
 let inMemoryAccessToken: string | null = null;
+let tokenGeneration = 0;
+let inFlightRefresh: Promise<boolean> | null = null;
 let configuredBaseUrl: string = (
   import.meta.env.VITE_API_BASE_URL || ''
 )
@@ -43,11 +45,18 @@ export function setApiBaseUrl(url: string): void {
   const trimmed = url.trim().replace(/\/+$/, '');
   if (!trimmed) {
     configuredBaseUrl = '';
+    tokenGeneration += 1;
+    inMemoryAccessToken = null;
+    inFlightRefresh = null;
     return;
   }
   const parsed = new URL(trimmed);
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Backend API URL must use http:// or https://.');
+  }
+  if (trimmed !== configuredBaseUrl) {
+    tokenGeneration += 1;
+    inFlightRefresh = null;
   }
   configuredBaseUrl = trimmed;
 }
@@ -57,6 +66,7 @@ export function getAccessToken(): string | null {
 }
 
 export function setAccessToken(token: string | null): void {
+  tokenGeneration += 1;
   inMemoryAccessToken = token;
 }
 
@@ -124,10 +134,12 @@ export async function probeBackendHealth(baseUrl = configuredBaseUrl): Promise<B
   }
 }
 
-async function attemptTokenRefresh(): Promise<boolean> {
+async function performTokenRefresh(): Promise<boolean> {
   if (!configuredBaseUrl) return false;
+  const startGen = tokenGeneration;
+  const startBaseUrl = configuredBaseUrl;
   try {
-    const res = await fetch(`${configuredBaseUrl}/auth/refresh`, {
+    const res = await fetch(`${startBaseUrl}/auth/refresh`, {
       method: 'POST',
       credentials: 'include',
       headers: {
@@ -136,19 +148,40 @@ async function attemptTokenRefresh(): Promise<boolean> {
       },
       body: JSON.stringify({}),
     });
+    // Discard stale refresh results if user logged out, switched accounts, or changed backend URL
+    if (startGen !== tokenGeneration || startBaseUrl !== configuredBaseUrl) {
+      return false;
+    }
     if (!res.ok) {
       inMemoryAccessToken = null;
       return false;
     }
     const data = await res.json();
-    if (typeof data.accessToken === 'string') {
+    if (startGen !== tokenGeneration || startBaseUrl !== configuredBaseUrl) {
+      return false;
+    }
+    if (typeof data.accessToken === 'string' && data.accessToken.length > 0) {
       inMemoryAccessToken = data.accessToken;
       return true;
     }
+    inMemoryAccessToken = null;
     return false;
   } catch {
     return false;
   }
+}
+
+export function attemptTokenRefresh(): Promise<boolean> {
+  if (!configuredBaseUrl) return Promise.resolve(false);
+  if (!inFlightRefresh) {
+    const currentRefresh = performTokenRefresh().finally(() => {
+      if (inFlightRefresh === currentRefresh) {
+        inFlightRefresh = null;
+      }
+    });
+    inFlightRefresh = currentRefresh;
+  }
+  return inFlightRefresh;
 }
 
 export async function apiRequest<T>(
@@ -168,8 +201,9 @@ export async function apiRequest<T>(
     headers.set('Content-Type', 'application/json');
   }
   headers.set('X-Requested-With', 'XMLHttpRequest');
-  if (inMemoryAccessToken) {
-    headers.set('Authorization', `Bearer ${inMemoryAccessToken}`);
+  const sentToken = inMemoryAccessToken;
+  if (sentToken) {
+    headers.set('Authorization', `Bearer ${sentToken}`);
   }
 
   const execute = () =>
@@ -182,7 +216,11 @@ export async function apiRequest<T>(
   let response = await execute();
 
   if (response.status === 401 && !options.skipAuthRefresh) {
-    const refreshed = await attemptTokenRefresh();
+    // If another concurrent request already rotated the access token since we sent this request,
+    // retry directly with the fresh token instead of issuing another refresh.
+    const alreadyRotated =
+      Boolean(inMemoryAccessToken) && inMemoryAccessToken !== sentToken;
+    const refreshed = alreadyRotated ? true : await attemptTokenRefresh();
     if (refreshed && inMemoryAccessToken) {
       headers.set('Authorization', `Bearer ${inMemoryAccessToken}`);
       response = await execute();

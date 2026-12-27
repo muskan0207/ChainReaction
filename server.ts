@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { GoogleGenAI, Type } from '@google/genai';
+import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -9,7 +10,24 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const GEMINI_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const SUPPORTED_GEMINI_MODELS = new Set([
+  'gemini-helium',
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+]);
+
+export function resolveGeminiModel(envModel = process.env.GEMINI_MODEL): string {
+  const candidate = envModel?.trim();
+  if (!candidate) return DEFAULT_GEMINI_MODEL;
+  if (SUPPORTED_GEMINI_MODELS.has(candidate)) return candidate;
+  console.warn(
+    `Unsupported GEMINI_MODEL "${candidate}". Falling back to "${DEFAULT_GEMINI_MODEL}".`
+  );
+  return DEFAULT_GEMINI_MODEL;
+}
+
+const GEMINI_MODEL = resolveGeminiModel();
 
 const CANONICAL_CATEGORIES = new Set([
   'api-service',
@@ -57,24 +75,174 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-// Simple per-IP sliding window rate limiter for /api/ai/*
+// Bounded sliding-window rate limiters & concurrency guard for /api/ai/*
 const rateBuckets = new Map<string, number[]>();
+const globalTimestamps: number[] = [];
 const RATE_WINDOW_MS = 60_000;
-const RATE_MAX_REQUESTS = 20;
+const RATE_MAX_PER_IP = 15;
+const RATE_MAX_GLOBAL = 60;
+const MAX_TRACKED_IPS = 5_000;
+const MAX_CONCURRENT_AI_CALLS = 4;
+let activeAiCalls = 0;
+
+function pruneRateBuckets(now: number): void {
+  for (const [key, list] of rateBuckets.entries()) {
+    const fresh = list.filter((ts) => now - ts < RATE_WINDOW_MS);
+    if (fresh.length === 0) {
+      rateBuckets.delete(key);
+    } else if (fresh.length !== list.length) {
+      rateBuckets.set(key, fresh);
+    }
+  }
+  while (rateBuckets.size > MAX_TRACKED_IPS) {
+    const oldestKey = rateBuckets.keys().next().value;
+    if (oldestKey === undefined) break;
+    rateBuckets.delete(oldestKey);
+  }
+}
+
+function constantTimeTokenMatch(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function isTrustedOrigin(req: Request): boolean {
+  const originHeader = req.headers.origin;
+  if (typeof originHeader !== 'string' || !originHeader) {
+    // Non-browser or same-origin requests without Origin still require X-Requested-With
+    return true;
+  }
+  try {
+    const originUrl = new URL(originHeader);
+    const forwardedHost =
+      typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host'].split(',')[0].trim()
+        : '';
+    const requestHost = forwardedHost || req.headers.host || '';
+    if (requestHost && originUrl.host === requestHost) {
+      return true;
+    }
+    const configuredOrigins = (process.env.CORS_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => Boolean(s) && s !== '*');
+    if (configuredOrigins.includes(originHeader)) {
+      return true;
+    }
+    const appUrl = process.env.APP_URL?.trim();
+    if (appUrl) {
+      try {
+        if (new URL(appUrl).origin === originUrl.origin) return true;
+      } catch {
+        // Ignore malformed APP_URL
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function requireAiAccess(req: Request, res: Response, next: NextFunction): void {
+  const xRequestedWith = req.headers['x-requested-with'];
+  if (typeof xRequestedWith !== 'string' || xRequestedWith.toLowerCase() !== 'xmlhttprequest') {
+    res.status(403).json({
+      error: 'Cross-site AI request blocked: missing X-Requested-With header.',
+      code: 'CSRF_BLOCKED',
+    });
+    return;
+  }
+
+  if (!isTrustedOrigin(req)) {
+    res.status(403).json({
+      error: 'Cross-origin AI request blocked.',
+      code: 'ORIGIN_BLOCKED',
+    });
+    return;
+  }
+
+  const configuredToken = process.env.AI_ACCESS_TOKEN?.trim();
+  if (configuredToken) {
+    const authHeader = req.headers.authorization;
+    const bearerToken =
+      typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+        ? authHeader.slice('Bearer '.length).trim()
+        : '';
+    if (!bearerToken || !constantTimeTokenMatch(bearerToken, configuredToken)) {
+      res.status(401).json({
+        error: 'Authentication required to use AI endpoints.',
+        code: 'AI_UNAUTHORIZED',
+      });
+      return;
+    }
+    next();
+    return;
+  }
+
+  // Fail closed in production unless AI_ACCESS_TOKEN or explicit ALLOW_PUBLIC_AI_PREVIEW=true is configured
+  if (
+    process.env.NODE_ENV === 'production' &&
+    process.env.ALLOW_PUBLIC_AI_PREVIEW !== 'true'
+  ) {
+    res.status(401).json({
+      error:
+        'AI preview endpoints are disabled in production without AI_ACCESS_TOKEN. Use the authenticated backend API (/api/v1/ai/*) or configure AI_ACCESS_TOKEN.',
+      code: 'AI_AUTH_REQUIRED',
+    });
+    return;
+  }
+
+  next();
+}
 
 function aiRateLimit(req: Request, res: Response, next: NextFunction): void {
   const ip = req.ip || req.socket.remoteAddress || 'unknown';
   const now = Date.now();
+  pruneRateBuckets(now);
+
+  while (globalTimestamps.length > 0 && now - globalTimestamps[0] >= RATE_WINDOW_MS) {
+    globalTimestamps.shift();
+  }
+  if (globalTimestamps.length >= RATE_MAX_GLOBAL) {
+    res.status(429).json({
+      error: 'Global AI request quota reached. Please wait a minute before trying again.',
+      code: 'GLOBAL_RATE_LIMITED',
+    });
+    return;
+  }
+
   const recent = (rateBuckets.get(ip) || []).filter((ts) => now - ts < RATE_WINDOW_MS);
-  if (recent.length >= RATE_MAX_REQUESTS) {
+  if (recent.length >= RATE_MAX_PER_IP) {
     res.status(429).json({
       error: 'Too many AI requests. Please wait a minute before trying again.',
       code: 'RATE_LIMITED',
     });
     return;
   }
+
+  if (activeAiCalls >= MAX_CONCURRENT_AI_CALLS) {
+    res.status(429).json({
+      error: 'AI analysis is currently busy. Please retry shortly.',
+      code: 'AI_BUSY',
+    });
+    return;
+  }
+
   recent.push(now);
   rateBuckets.set(ip, recent);
+  globalTimestamps.push(now);
+  activeAiCalls += 1;
+  let released = false;
+  const release = () => {
+    if (!released) {
+      released = true;
+      activeAiCalls = Math.max(0, activeAiCalls - 1);
+    }
+  };
+  res.on('finish', release);
+  res.on('close', release);
   next();
 }
 
@@ -159,19 +327,29 @@ function handleGeminiError(err: unknown, res: Response): void {
   }
 
   res.status(502).json({
-    error: `AI analysis could not be completed (${safeString(message, 180)}). Deterministic simulation remains unaffected.`,
+    error: 'AI analysis could not be completed due to an upstream error. Deterministic simulation remains unaffected.',
     code: 'AI_UPSTREAM_ERROR',
   });
 }
 
 async function createServer() {
   const app = express();
+  const isProd = process.env.NODE_ENV === 'production';
   app.disable('x-powered-by');
   app.use((_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    if (isProd) {
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http://localhost:4000 http://127.0.0.1:4000 ws://localhost:4000 ws://127.0.0.1:4000 https: wss:;"
+      );
+    }
     next();
   });
+  app.use('/api/ai', express.json({ limit: '64kb' }));
   app.use(express.json({ limit: '512kb' }));
 
   // 0. Preview Server Health Check
@@ -188,14 +366,18 @@ async function createServer() {
   // 1. AI Configuration Status
   app.get('/api/ai/status', (_req: Request, res: Response) => {
     const client = getGeminiClient();
+    const authRequired =
+      Boolean(process.env.AI_ACCESS_TOKEN?.trim()) ||
+      (isProd && process.env.ALLOW_PUBLIC_AI_PREVIEW !== 'true');
     res.json({
       configured: Boolean(client),
-      model: GEMINI_MODEL,
+      authRequired,
+      model: resolveGeminiModel(),
     });
   });
 
   // 2. Natural Language -> Validated Dependency Graph Proposal
-  app.post('/api/ai/generate-graph', aiRateLimit, async (req: Request, res: Response) => {
+  app.post('/api/ai/generate-graph', requireAiAccess, aiRateLimit, async (req: Request, res: Response) => {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -350,7 +532,7 @@ async function createServer() {
   });
 
   // 3. Explain Deterministic Simulation Results & Executive Summary
-  app.post('/api/ai/analyze-simulation', aiRateLimit, async (req: Request, res: Response) => {
+  app.post('/api/ai/analyze-simulation', requireAiAccess, aiRateLimit, async (req: Request, res: Response) => {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -438,7 +620,7 @@ async function createServer() {
   });
 
   // 4. Identify Missing Dependencies, Resilience Changes & Structured Scenario Proposals
-  app.post('/api/ai/suggest-improvements', aiRateLimit, async (req: Request, res: Response) => {
+  app.post('/api/ai/suggest-improvements', requireAiAccess, aiRateLimit, async (req: Request, res: Response) => {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -598,7 +780,6 @@ async function createServer() {
   });
 
   // Mount Vite middleware in development or serve built dist/ in production
-  const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

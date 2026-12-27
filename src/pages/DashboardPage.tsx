@@ -47,7 +47,10 @@ export function DashboardPage() {
   const renameProject = useProjectStore((s) => s.renameProject);
   const duplicateProject = useProjectStore((s) => s.duplicateProject);
   const deleteProject = useProjectStore((s) => s.deleteProject);
+  const remoteWorkspaceId = useProjectStore((s) => s.remoteWorkspaceId);
+  const remoteSyncError = useProjectStore((s) => s.remoteSyncError);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
+  const isBackendMode = Boolean(remoteWorkspaceId);
 
   const [search, setSearch] = useState('');
   const [domainFilter, setDomainFilter] = useState<'all' | ProjectDomain>('all');
@@ -71,63 +74,113 @@ export function DashboardPage() {
     });
   }, [projects, search, domainFilter]);
 
-  const handleCreateBlank = (input: {
+  const handleCreateBlank = async (input: {
     name: string;
     description: string;
     domain: ProjectDomain;
   }) => {
-    const project = createProject(input);
-    pushToast({
-      title: 'Project created',
-      description: `"${project.name}" is ready in the graph workspace.`,
-      tone: 'success',
-    });
-    navigate(`/app/workspace/${project.id}`);
-  };
-
-  const handleCreateTemplate = (templateId: string, customName?: string) => {
-    const project = createFromTemplate(templateId, customName);
-    if (!project) return;
-    pushToast({
-      title: 'Template cloned',
-      description: `Created "${project.name}" (${project.nodes.length} components).`,
-      tone: 'success',
-    });
-    navigate(`/app/workspace/${project.id}`);
-  };
-
-  const handleDuplicate = (project: Project) => {
-    const copy = duplicateProject(project.id);
-    if (copy) {
+    try {
+      const project = await createProject(input);
       pushToast({
-        title: 'Project duplicated',
-        description: `Created "${copy.name}".`,
-        tone: 'neutral',
-      });
-    }
-  };
-
-  const handleRename = (projectId: string, name: string, description: string) => {
-    const updated = renameProject(projectId, name, description);
-    if (updated) {
-      pushToast({
-        title: 'Project renamed',
-        description: `Updated to "${updated.name}".`,
+        title: 'Project created',
+        description: `"${project.name}" is ready in the graph workspace.`,
         tone: 'success',
       });
+      navigate(`/app/workspace/${project.id}`);
+    } catch (err) {
+      pushToast({
+        title: 'Unable to create project',
+        description: err instanceof Error ? err.message : 'Persistence request failed.',
+        tone: 'danger',
+      });
     }
   };
 
-  const handleConfirmDelete = () => {
+  const handleCreateTemplate = async (templateId: string, customName?: string) => {
+    try {
+      const project = await createFromTemplate(templateId, customName);
+      if (!project) return;
+      pushToast({
+        title: 'Template cloned',
+        description: `Created "${project.name}" (${project.nodes.length} components).`,
+        tone: 'success',
+      });
+      navigate(`/app/workspace/${project.id}`);
+    } catch (err) {
+      pushToast({
+        title: 'Unable to clone template',
+        description: err instanceof Error ? err.message : 'Persistence request failed.',
+        tone: 'danger',
+      });
+    }
+  };
+
+  const handleDuplicate = async (project: Project) => {
+    try {
+      const copy = await duplicateProject(project.id);
+      if (copy) {
+        pushToast({
+          title: 'Project duplicated',
+          description: `Created "${copy.name}".`,
+          tone: 'neutral',
+        });
+      }
+    } catch (err) {
+      pushToast({
+        title: 'Unable to duplicate project',
+        description: err instanceof Error ? err.message : 'Persistence request failed.',
+        tone: 'danger',
+      });
+    }
+  };
+
+  const handleRename = async (projectId: string, name: string, description: string) => {
+    try {
+      const updated = await renameProject(projectId, name, description);
+      if (updated) {
+        pushToast({
+          title: 'Project renamed',
+          description: `Updated to "${updated.name}".`,
+          tone: 'success',
+        });
+      }
+    } catch (err) {
+      pushToast({
+        title: 'Unable to rename project',
+        description: err instanceof Error ? err.message : 'Persistence request failed.',
+        tone: 'danger',
+      });
+    }
+  };
+
+  const handleConfirmDelete = async () => {
     if (!deletingProject) return;
-    const removedName = deletingProject.name;
-    deleteProject(deletingProject.id);
+    const target = deletingProject;
     setDeletingProject(null);
-    pushToast({
-      title: 'Project deleted',
-      description: `"${removedName}" was removed from local storage.`,
-      tone: 'warning',
-    });
+    try {
+      const deleted = await deleteProject(target.id);
+      if (!deleted) {
+        pushToast({
+          title: 'Project not deleted',
+          description: `"${target.name}" could not be removed.`,
+          tone: 'danger',
+        });
+        return;
+      }
+      pushToast({
+        title: 'Project deleted',
+        description: isBackendMode
+          ? `"${target.name}" was removed from the workspace database.`
+          : `"${target.name}" was removed from local storage.`,
+        tone: 'warning',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Unable to delete project',
+        description: err instanceof Error ? err.message : 'Persistence request failed.',
+        tone: 'danger',
+      });
+    }
   };
 
   return (
@@ -160,6 +213,15 @@ export function DashboardPage() {
           </button>
         </div>
       </div>
+
+      {remoteSyncError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs text-red-700 dark:text-red-300"
+        >
+          Unable to load workspace projects from backend: {remoteSyncError}
+        </div>
+      )}
 
       {/* Real Computed Statistics Strip */}
       <section aria-label="Portfolio statistics">
@@ -563,7 +625,9 @@ export function DashboardPage() {
         title="Delete Project"
         description={
           deletingProject
-            ? `Permanently delete "${deletingProject.name}" and its ${deletingProject.nodes.length} mapped components from local storage? This action cannot be undone.`
+            ? isBackendMode
+              ? `Permanently delete "${deletingProject.name}" and its ${deletingProject.nodes.length} mapped components from the workspace database? This action cannot be undone.`
+              : `Permanently delete "${deletingProject.name}" and its ${deletingProject.nodes.length} mapped components from local storage? This action cannot be undone.`
             : ''
         }
         confirmLabel="Delete Project"

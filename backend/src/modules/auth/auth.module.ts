@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { Global, Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
+import { isWeakOrPlaceholderSecret } from '../../common/env-validation';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 
@@ -12,8 +13,10 @@ const ephemeralFallbackSecret = crypto.randomBytes(32).toString('hex');
     JwtModule.registerAsync({
       useFactory: () => {
         const secret = process.env.JWT_ACCESS_SECRET?.trim();
-        if (process.env.NODE_ENV === 'production' && (!secret || secret.length < 32)) {
-          throw new Error('JWT_ACCESS_SECRET (minimum 32 chars) must be set in production.');
+        if (process.env.NODE_ENV === 'production' && isWeakOrPlaceholderSecret(secret)) {
+          throw new Error(
+            'JWT_ACCESS_SECRET (minimum 32 chars, non-placeholder) must be set in production.'
+          );
         }
         return {
           secret: secret || ephemeralFallbackSecret,

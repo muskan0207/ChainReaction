@@ -22,6 +22,28 @@ export const MAX_IMPORT_FILE_BYTES = 2 * 1024 * 1024; // 2 MB
 const MAX_IMPORT_PROJECTS = 50;
 const MAX_IMPORT_NODES_PER_PROJECT = 1000;
 const MAX_IMPORT_EDGES_PER_PROJECT = 4000;
+const FORBIDDEN_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const DANGEROUS_URI_RE = /^(?:javascript|data|vbscript):/i;
+const CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+
+function sanitizeImportText(value: unknown, maxLen: number, fallback = ''): string {
+  if (typeof value !== 'string') return fallback;
+  return value.replace(CONTROL_CHARS_RE, '').trim().slice(0, maxLen);
+}
+
+function sanitizeImportMetadata(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>).slice(0, 30)) {
+    if (FORBIDDEN_JSON_KEYS.has(key)) continue;
+    const cleanKey = sanitizeImportText(key, 60);
+    const cleanVal = sanitizeImportText(String(val ?? ''), 200);
+    if (cleanKey && !DANGEROUS_URI_RE.test(cleanVal)) {
+      out[cleanKey] = cleanVal;
+    }
+  }
+  return out;
+}
 
 export function validateImportFileSize(file: Pick<File, 'size' | 'name'>): void {
   if (file.size > MAX_IMPORT_FILE_BYTES) {
@@ -167,7 +189,7 @@ export function normalizeGraphNode(node: GraphNode): GraphNode {
       ...node.data,
       label:
         typeof node.data?.label === 'string' && node.data.label.trim()
-          ? node.data.label
+          ? sanitizeImportText(node.data.label, 120, isGroup ? 'Component Group' : 'Unnamed Component')
           : isGroup
           ? 'Component Group'
           : 'Unnamed Component',
@@ -175,7 +197,10 @@ export function normalizeGraphNode(node: GraphNode): GraphNode {
       health,
       criticality,
       criticalityScore,
-      description: typeof node.data?.description === 'string' ? node.data.description : '',
+      description: sanitizeImportText(node.data?.description, 500, ''),
+      owner: typeof node.data?.owner === 'string' ? sanitizeImportText(node.data.owner, 80) : undefined,
+      region: typeof node.data?.region === 'string' ? sanitizeImportText(node.data.region, 80) : undefined,
+      capacity: typeof node.data?.capacity === 'string' ? sanitizeImportText(node.data.capacity, 80) : undefined,
       failureProbability: clampNumber(
         typeof node.data?.failureProbability === 'number'
           ? node.data.failureProbability
@@ -200,12 +225,13 @@ export function normalizeGraphNode(node: GraphNode): GraphNode {
         10_000_000
       ),
       tags: Array.isArray(node.data?.tags)
-        ? node.data.tags.filter((t): t is string => typeof t === 'string')
+        ? node.data.tags
+            .filter((t): t is string => typeof t === 'string')
+            .slice(0, 20)
+            .map((t) => sanitizeImportText(t, 40))
+            .filter(Boolean)
         : [],
-      customMetadata:
-        node.data?.customMetadata && typeof node.data.customMetadata === 'object'
-          ? { ...node.data.customMetadata }
-          : {},
+      customMetadata: sanitizeImportMetadata(node.data?.customMetadata),
       isGroup,
     },
   };
@@ -227,7 +253,7 @@ export function normalizeGraphEdge(edge: GraphEdge): GraphEdge {
     source: edge.source,
     target: edge.target,
     type: 'dependencyEdge',
-    label: typeof edge.label === 'string' ? edge.label : '',
+    label: sanitizeImportText(edge.label, 80, ''),
     animated: Boolean(edge.animated),
     data: {
       dependencyType,
@@ -252,8 +278,7 @@ export function normalizeGraphEdge(edge: GraphEdge): GraphEdge {
         100_000
       ),
       required: edge.data?.required !== undefined ? Boolean(edge.data.required) : true,
-      description:
-        typeof edge.data?.description === 'string' ? edge.data.description : '',
+      description: sanitizeImportText(edge.data?.description, 300, ''),
     },
   };
 }
@@ -405,9 +430,15 @@ function validateRawProjectObject(raw: unknown, index: number): {
  * single project or multi-project workspace backup). Rejects malformed payloads.
  */
 export function parseAndValidateImport(rawJson: string): ParsedImportResult {
+  if (rawJson.length > MAX_IMPORT_FILE_BYTES) {
+    throw new Error('Import payload exceeds the maximum allowed size of 2 MB.');
+  }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rawJson);
+    parsed = JSON.parse(rawJson, (key, value) => {
+      if (FORBIDDEN_JSON_KEYS.has(key)) return undefined;
+      return value;
+    });
   } catch {
     throw new Error('Malformed JSON file: unable to parse syntax.');
   }

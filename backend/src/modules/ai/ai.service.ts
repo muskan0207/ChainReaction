@@ -12,7 +12,21 @@ import {
   SuggestImprovementsAiDto,
 } from './ai.dto';
 
-const GEMINI_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const SUPPORTED_GEMINI_MODELS = new Set([
+  'gemini-helium',
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+]);
+
+export function resolveBackendGeminiModel(envModel = process.env.GEMINI_MODEL): string {
+  const candidate = envModel?.trim();
+  if (!candidate) return DEFAULT_GEMINI_MODEL;
+  if (SUPPORTED_GEMINI_MODELS.has(candidate)) return candidate;
+  return DEFAULT_GEMINI_MODEL;
+}
+
+const MAX_CONCURRENT_AI_CALLS = 4;
 
 const VALID_CATEGORIES = new Set([
   'api-service',
@@ -307,6 +321,8 @@ export function sanitizeTopologySuggestions(
 
 @Injectable()
 export class AiService {
+  private activeCalls = 0;
+
   private getClient(): GoogleGenAI | null {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
@@ -320,10 +336,28 @@ export class AiService {
     });
   }
 
+  private getModel(): string {
+    return resolveBackendGeminiModel();
+  }
+
+  private async runWithConcurrencyLimit<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.activeCalls >= MAX_CONCURRENT_AI_CALLS) {
+      throw new ServiceUnavailableException(
+        'AI service is currently busy. Please retry shortly.'
+      );
+    }
+    this.activeCalls += 1;
+    try {
+      return await fn();
+    } finally {
+      this.activeCalls = Math.max(0, this.activeCalls - 1);
+    }
+  }
+
   getStatus() {
     return {
       configured: Boolean(this.getClient()),
-      model: GEMINI_MODEL,
+      model: this.getModel(),
     };
   }
 
@@ -336,9 +370,10 @@ export class AiService {
     }
 
     try {
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: `Domain: ${sanitizeText(dto.domain, 40, 'software')}\n\nDescription:\n${sanitizeText(dto.prompt, 2400)}`,
+      const response = await this.runWithConcurrencyLimit(() =>
+        ai.models.generateContent({
+          model: this.getModel(),
+          contents: `Domain: ${sanitizeText(dto.domain, 40, 'software')}\n\nDescription:\n${sanitizeText(dto.prompt, 2400)}`,
         config: {
           systemInstruction:
             'You are a systems resilience architect for ChainReaction. Return a directed dependency graph where sourceKey -> targetKey means targetKey depends on sourceKey. Use canonical categories only and output clean JSON.',
@@ -388,12 +423,18 @@ export class AiService {
             required: ['projectName', 'summary', 'nodes', 'edges'],
           },
         },
-      });
+      })
+      );
 
       const parsed = parseAiJson(response.text);
       return sanitizeGraphProposal(parsed);
     } catch (err) {
-      if (err instanceof UnprocessableEntityException) throw err;
+      if (
+        err instanceof UnprocessableEntityException ||
+        err instanceof ServiceUnavailableException
+      ) {
+        throw err;
+      }
       throw new BadGatewayException(
         'AI graph generation failed upstream. Deterministic modeling tools remain unaffected.'
       );
@@ -409,9 +450,10 @@ export class AiService {
     }
 
     try {
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: `Project: ${sanitizeText(dto.projectName, 120)}\n\nSimulation Output:\n${JSON.stringify(dto.simulationContext).slice(0, 14000)}`,
+      const response = await this.runWithConcurrencyLimit(() =>
+        ai.models.generateContent({
+          model: this.getModel(),
+          contents: `Project: ${sanitizeText(dto.projectName, 120)}\n\nSimulation Output:\n${JSON.stringify(dto.simulationContext).slice(0, 14000)}`,
         config: {
           systemInstruction:
             'Explain the deterministic ChainReaction simulation output in clear, grounded engineering language. Never invent numbers not present in the input JSON.',
@@ -445,12 +487,18 @@ export class AiService {
             ],
           },
         },
-      });
+      })
+      );
 
       const parsed = parseAiJson(response.text);
       return sanitizeSimulationExplanation(parsed);
     } catch (err) {
-      if (err instanceof UnprocessableEntityException) throw err;
+      if (
+        err instanceof UnprocessableEntityException ||
+        err instanceof ServiceUnavailableException
+      ) {
+        throw err;
+      }
       throw new BadGatewayException(
         'AI simulation analysis failed upstream. Deterministic metrics and reports remain available.'
       );
@@ -475,20 +523,27 @@ export class AiService {
     );
 
     try {
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: JSON.stringify(dto.graphContext).slice(0, 14000),
-        config: {
-          systemInstruction:
-            'Review the ChainReaction dependency topology and propose missing dependencies between existing nodes, protective/redundant nodes, and failure stress scenarios.',
-          responseMimeType: 'application/json',
-        },
-      });
+      const response = await this.runWithConcurrencyLimit(() =>
+        ai.models.generateContent({
+          model: this.getModel(),
+          contents: JSON.stringify(dto.graphContext).slice(0, 14000),
+          config: {
+            systemInstruction:
+              'Review the ChainReaction dependency topology and propose missing dependencies between existing nodes, protective/redundant nodes, and failure stress scenarios.',
+            responseMimeType: 'application/json',
+          },
+        })
+      );
 
       const parsed = parseAiJson(response.text);
       return sanitizeTopologySuggestions(parsed, validNodeIds);
     } catch (err) {
-      if (err instanceof UnprocessableEntityException) throw err;
+      if (
+        err instanceof UnprocessableEntityException ||
+        err instanceof ServiceUnavailableException
+      ) {
+        throw err;
+      }
       throw new BadGatewayException(
         'AI topology audit failed upstream. Graph intelligence analysis remains available.'
       );

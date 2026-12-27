@@ -58,14 +58,31 @@ describe('Backend Auth & Security Primitives', () => {
     const prismaMock: any = {
       session: {
         findUnique: vi.fn(async ({ where }: any) => sessions.get(where.refreshTokenHash) ?? null),
-        updateMany: vi.fn(async ({ where }: any) => {
+        updateMany: vi.fn(async ({ where, data }: any) => {
+          let count = 0;
           if (where.tokenFamily) {
             revokedFamilies.push(where.tokenFamily);
             for (const s of sessions.values()) {
-              if (s.tokenFamily === where.tokenFamily) s.revokedAt = new Date();
+              if (
+                s.tokenFamily === where.tokenFamily &&
+                (where.revokedAt !== null || s.revokedAt === null)
+              ) {
+                Object.assign(s, data);
+                count += 1;
+              }
+            }
+          } else if (where.id) {
+            for (const s of sessions.values()) {
+              const matchesRevoked = where.revokedAt !== null || s.revokedAt === null;
+              const matchesExpiry =
+                !where.expiresAt?.gt || s.expiresAt.getTime() > where.expiresAt.gt.getTime();
+              if (s.id === where.id && matchesRevoked && matchesExpiry) {
+                Object.assign(s, data);
+                count += 1;
+              }
             }
           }
-          return { count: 1 };
+          return { count };
         }),
         update: vi.fn(async ({ where, data }: any) => {
           for (const s of sessions.values()) {

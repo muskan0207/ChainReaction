@@ -140,11 +140,15 @@ export function LandingPage() {
     SYSTEM_TEMPLATES.find((t) => t.id === activeUseCase.templateId) ??
     SYSTEM_TEMPLATES[0];
 
-  const handleLaunchTemplate = (templateId: string) => {
-    const project = createFromTemplate(templateId);
-    if (project) {
-      navigate(`/app/workspace/${project.id}`);
-    } else {
+  const handleLaunchTemplate = async (templateId: string) => {
+    try {
+      const project = await createFromTemplate(templateId);
+      if (project) {
+        navigate(`/app/workspace/${project.id}`);
+      } else {
+        navigate('/app');
+      }
+    } catch {
       navigate('/app');
     }
   };

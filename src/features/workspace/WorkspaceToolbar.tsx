@@ -33,6 +33,7 @@ interface WorkspaceToolbarProps {
   project: Project;
   allProjects: Project[];
   saveStatus: SaveStatus;
+  saveError?: string | null;
   canUndo: boolean;
   canRedo: boolean;
   canGroup: boolean;
@@ -76,6 +77,7 @@ export function WorkspaceToolbar({
   project,
   allProjects,
   saveStatus,
+  saveError,
   canUndo,
   canRedo,
   canGroup,
@@ -266,7 +268,10 @@ export function WorkspaceToolbar({
         )}
 
         {showViewAndStatus && (
-          <span className="inline-flex h-8 shrink-0 items-center gap-1 text-[11px] leading-none text-slate-500 dark:text-[#64748B] whitespace-nowrap">
+          <span
+            title={saveStatus === 'error' ? saveError || 'Save failed — click Save to retry' : undefined}
+            className="inline-flex h-8 shrink-0 items-center gap-1 text-[11px] leading-none text-slate-500 dark:text-[#64748B] whitespace-nowrap"
+          >
             {saveStatus === 'saved' ? (
               <>
                 <Check className="h-3 w-3 text-emerald-500" />
@@ -274,6 +279,8 @@ export function WorkspaceToolbar({
               </>
             ) : saveStatus === 'saving' ? (
               <span>Saving…</span>
+            ) : saveStatus === 'error' ? (
+              <span className="font-medium text-red-600 dark:text-red-400">Save failed</span>
             ) : (
               <span className="text-amber-600 dark:text-amber-400">Unsaved</span>
             )}
@@ -609,7 +616,9 @@ export function WorkspaceToolbar({
           type="button"
           onClick={onSaveNow}
           title={
-            saveStatus === 'unsaved'
+            saveStatus === 'error'
+              ? saveError || 'Save failed — Retry save (Cmd/Ctrl + S)'
+              : saveStatus === 'unsaved'
               ? 'Unsaved changes — Save now (Cmd/Ctrl + S)'
               : 'Save now (Cmd/Ctrl + S)'
           }
@@ -620,10 +629,12 @@ export function WorkspaceToolbar({
         >
           <Save className="h-3.5 w-3.5 shrink-0" />
           {showSaveLabel && <span>Save</span>}
-          {!showViewAndStatus && saveStatus === 'unsaved' && (
+          {!showViewAndStatus && (saveStatus === 'unsaved' || saveStatus === 'error') && (
             <span
               aria-hidden="true"
-              className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-amber-400 ring-2 ring-white dark:ring-[#0E1118]"
+              className={`absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full ring-2 ring-white dark:ring-[#0E1118] ${
+                saveStatus === 'error' ? 'bg-red-500' : 'bg-amber-400'
+              }`}
             />
           )}
         </button>
@@ -659,7 +670,10 @@ export function WorkspaceToolbar({
                     {!showViewAndStatus && (
                       <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-[#94A3B8]">
                         <span>Sync Status</span>
-                        <span className="inline-flex items-center gap-1 font-medium">
+                        <span
+                          title={saveStatus === 'error' ? saveError || undefined : undefined}
+                          className="inline-flex items-center gap-1 font-medium"
+                        >
                           {saveStatus === 'saved' ? (
                             <>
                               <Check className="h-3 w-3 text-emerald-500" />
@@ -667,6 +681,8 @@ export function WorkspaceToolbar({
                             </>
                           ) : saveStatus === 'saving' ? (
                             <span>Saving…</span>
+                          ) : saveStatus === 'error' ? (
+                            <span className="text-red-600 dark:text-red-400">Save failed</span>
                           ) : (
                             <span className="text-amber-600 dark:text-amber-400">Unsaved</span>
                           )}

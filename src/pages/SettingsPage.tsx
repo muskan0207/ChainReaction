@@ -36,6 +36,8 @@ export function SettingsPage() {
   const importAllData = useProjectStore((s) => s.importAllData);
   const restoreStarterProjects = useProjectStore((s) => s.restoreStarterProjects);
   const clearAllLocalData = useProjectStore((s) => s.clearAllLocalData);
+  const remoteWorkspaceId = useProjectStore((s) => s.remoteWorkspaceId);
+  const isBackendMode = Boolean(remoteWorkspaceId);
 
   const pushToast = useWorkspaceStore((s) => s.pushToast);
 
@@ -44,20 +46,30 @@ export function SettingsPage() {
 
   const storageBytes = getLocalStorageUsageBytes();
 
-  const handleExportAll = () => {
-    const json = exportAllData();
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `chainreaction-workspace-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    pushToast({
-      title: 'Workspace exported',
-      description: `Downloaded backup containing ${projects.length} projects.`,
-      tone: 'success',
-    });
+  const handleExportAll = async () => {
+    try {
+      const json = await exportAllData();
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `chainreaction-workspace-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      pushToast({
+        title: 'Workspace exported',
+        description: isBackendMode
+          ? `Downloaded authoritative database backup containing ${projects.length} projects.`
+          : `Downloaded backup containing ${projects.length} projects.`,
+        tone: 'success',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Export failed',
+        description: err instanceof Error ? err.message : 'Unable to export workspace data.',
+        tone: 'danger',
+      });
+    }
   };
 
   const handleImportFile = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -66,12 +78,14 @@ export function SettingsPage() {
     try {
       validateImportFileSize(file);
       const text = await file.text();
-      const { importedCount, warnings } = importAllData(text);
+      const { importedCount, warnings } = await importAllData(text);
       pushToast({
         title: 'Backup imported',
         description:
           warnings.length > 0
             ? `Added ${importedCount} project${importedCount === 1 ? '' : 's'} (${warnings.length} warning${warnings.length === 1 ? '' : 's'}).`
+            : isBackendMode
+            ? `Added ${importedCount} project${importedCount === 1 ? '' : 's'} into the workspace database.`
             : `Added ${importedCount} project${importedCount === 1 ? '' : 's'} into local storage.`,
         tone: 'success',
       });
@@ -362,7 +376,9 @@ export function SettingsPage() {
           <button
             type="button"
             onClick={handleRestoreStarters}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-[#2C354A] bg-white dark:bg-[#131720] px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-[#CBD5E1] hover:bg-slate-50 dark:hover:bg-[#1A202C] transition-colors whitespace-nowrap"
+            disabled={isBackendMode}
+            title={isBackendMode ? 'Starter project restoration is available in Local Preview Mode only' : undefined}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-[#2C354A] bg-white dark:bg-[#131720] px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-[#CBD5E1] hover:bg-slate-50 dark:hover:bg-[#1A202C] disabled:opacity-45 disabled:pointer-events-none transition-colors whitespace-nowrap"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span>Restore Starter Projects</span>
@@ -371,7 +387,9 @@ export function SettingsPage() {
           <button
             type="button"
             onClick={() => setConfirmClearOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-3.5 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-500/20 transition-colors whitespace-nowrap"
+            disabled={isBackendMode}
+            title={isBackendMode ? 'Switch to Local Preview Mode to clear browser storage' : undefined}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-3.5 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-500/20 disabled:opacity-45 disabled:pointer-events-none transition-colors whitespace-nowrap"
           >
             <Trash2 className="h-3.5 w-3.5" />
             <span>Clear Local Data</span>

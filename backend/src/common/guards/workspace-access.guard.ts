@@ -36,11 +36,12 @@ export class WorkspaceAccessGuard implements CanActivate {
       throw new ForbiddenException('Authenticated user context missing.');
     }
 
-    let workspaceId: string | undefined =
+    const projectId: string | undefined = request.params?.projectId;
+    const callerWorkspaceId: string | undefined =
       request.params?.workspaceId || request.body?.workspaceId || request.query?.workspaceId;
 
-    const projectId: string | undefined = request.params?.projectId;
-    if (!workspaceId && projectId) {
+    let workspaceId: string | undefined;
+    if (projectId) {
       const project = await this.prisma.project.findUnique({
         where: { id: projectId },
         select: { id: true, workspaceId: true },
@@ -48,7 +49,12 @@ export class WorkspaceAccessGuard implements CanActivate {
       if (!project) {
         throw new NotFoundException('Project not found.');
       }
+      if (callerWorkspaceId && callerWorkspaceId !== project.workspaceId) {
+        throw new ForbiddenException('Project does not belong to the specified workspace.');
+      }
       workspaceId = project.workspaceId;
+    } else {
+      workspaceId = callerWorkspaceId;
     }
 
     if (!workspaceId) {

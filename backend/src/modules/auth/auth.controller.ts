@@ -21,23 +21,31 @@ import { AuthService } from './auth.service';
 
 const REFRESH_COOKIE_NAME = 'cr_refresh_token';
 
-function setRefreshCookie(res: Response, token: string): void {
+function getRefreshCookieOptions() {
   const isProd = process.env.NODE_ENV === 'production';
-  const secure = process.env.COOKIE_SECURE === 'true' || isProd;
-  const sameSite = (process.env.COOKIE_SAME_SITE as 'lax' | 'strict' | 'none') || 'lax';
-  const maxAgeMs = Number(process.env.JWT_REFRESH_TTL_DAYS || 7) * 86_400_000;
-
-  res.cookie(REFRESH_COOKIE_NAME, token, {
+  const rawSameSite = (process.env.COOKIE_SAME_SITE || 'lax').toLowerCase();
+  const sameSite: 'lax' | 'strict' | 'none' =
+    rawSameSite === 'strict' || rawSameSite === 'none' ? rawSameSite : 'lax';
+  // Browsers require Secure when SameSite=None
+  const secure = process.env.COOKIE_SECURE === 'true' || isProd || sameSite === 'none';
+  return {
     httpOnly: true,
     secure,
     sameSite,
     path: '/',
+  };
+}
+
+function setRefreshCookie(res: Response, token: string): void {
+  const maxAgeMs = Number(process.env.JWT_REFRESH_TTL_DAYS || 7) * 86_400_000;
+  res.cookie(REFRESH_COOKIE_NAME, token, {
+    ...getRefreshCookieOptions(),
     maxAge: maxAgeMs,
   });
 }
 
 function clearRefreshCookie(res: Response): void {
-  res.clearCookie(REFRESH_COOKIE_NAME, { path: '/' });
+  res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions());
 }
 
 function assertTrustedCookieRequest(req: Request): void {
@@ -124,7 +132,9 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response
   ) {
     const cookieToken = req.cookies?.[REFRESH_COOKIE_NAME] as string | undefined;
-    if (cookieToken && !dto.refreshToken) {
+    // Always enforce CSRF origin/custom-header check whenever a refresh cookie is present,
+    // preventing bypass via a dummy body refreshToken field.
+    if (cookieToken) {
       assertTrustedCookieRequest(req);
     }
     const rawToken = cookieToken || dto.refreshToken || '';

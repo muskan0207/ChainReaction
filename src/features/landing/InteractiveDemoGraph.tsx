@@ -138,15 +138,19 @@ export function InteractiveDemoGraph() {
     return map;
   }, []);
 
-  const handleOpenTemplate = () => {
+  const handleOpenTemplate = async () => {
     if (projects.length > 0) {
       navigate(`/app/workspace/${projects[0].id}`);
       return;
     }
-    const created = createFromTemplate('tpl-ecommerce-infra');
-    if (created) {
-      navigate(`/app/workspace/${created.id}`);
-    } else {
+    try {
+      const created = await createFromTemplate('tpl-ecommerce-infra');
+      if (created) {
+        navigate(`/app/workspace/${created.id}`);
+      } else {
+        navigate('/app');
+      }
+    } catch {
       navigate('/app');
     }
   };

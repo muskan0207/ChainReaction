@@ -31,6 +31,7 @@ export interface CollaboratorPresence {
 interface AuthenticatedSocket extends Socket {
   data: {
     userId?: string;
+    sessionId?: string;
     email?: string;
     displayName?: string;
     avatarColor?: string;
@@ -40,13 +41,26 @@ interface AuthenticatedSocket extends Socket {
   };
 }
 
+const MAX_WS_NODES = 300;
+const MAX_WS_EDGES = 800;
+
+function resolveAllowedWsOrigins(origin: string | undefined, cb: (err: Error | null, allow?: boolean) => void) {
+  const allowed = (process.env.CORS_ORIGINS || 'http://localhost:3000,http://localhost:5173')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => Boolean(s) && s !== '*');
+
+  if (!origin || allowed.includes(origin)) {
+    cb(null, true);
+    return;
+  }
+  cb(null, false);
+}
+
 @WebSocketGateway({
   namespace: '/collaboration',
   cors: {
-    origin: (process.env.CORS_ORIGINS || 'http://localhost:3000,http://localhost:5173')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
+    origin: resolveAllowedWsOrigins,
     credentials: true,
   },
 })
@@ -77,6 +91,12 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
       }
 
       const payload = await this.jwtService.verifyAsync<AccessTokenPayload>(rawToken);
+      if (payload.typ !== 'access' || !payload.sub || !payload.sid) {
+        client.emit('auth:error', { message: 'Invalid WebSocket access token.' });
+        client.disconnect(true);
+        return;
+      }
+
       const session = await this.prisma.session.findUnique({
         where: { id: payload.sid },
         include: {
@@ -86,6 +106,7 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
 
       if (
         !session ||
+        session.userId !== payload.sub ||
         session.revokedAt !== null ||
         session.expiresAt.getTime() <= Date.now() ||
         !session.user.isActive
@@ -96,6 +117,7 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
       }
 
       client.data.userId = session.user.id;
+      client.data.sessionId = session.id;
       client.data.email = session.user.email;
       client.data.displayName = session.user.displayName;
       client.data.avatarColor = session.user.avatarColor;
@@ -106,18 +128,7 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
   }
 
   handleDisconnect(client: AuthenticatedSocket): void {
-    const projectId = client.data.projectId;
-    if (!projectId) return;
-
-    const roomMap = this.roomPresence.get(projectId);
-    if (roomMap) {
-      roomMap.delete(client.id);
-      if (roomMap.size === 0) {
-        this.roomPresence.delete(projectId);
-      } else {
-        this.broadcastPresence(projectId);
-      }
-    }
+    this.removePresence(client);
   }
 
   @SubscribeMessage('project:join')
@@ -125,8 +136,19 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() payload: { projectId: string }
   ) {
-    if (!client.data.userId || !payload?.projectId) {
+    if (
+      !client.data.userId ||
+      !client.data.sessionId ||
+      typeof payload?.projectId !== 'string' ||
+      payload.projectId.trim().length === 0 ||
+      payload.projectId.length > 100
+    ) {
       return { ok: false, error: 'Invalid join request.' };
+    }
+
+    const sessionValid = await this.verifyActiveSession(client);
+    if (!sessionValid) {
+      return { ok: false, code: 'UNAUTHORIZED', error: 'Session expired or revoked.' };
     }
 
     const project = await this.prisma.project.findUnique({
@@ -144,16 +166,16 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
           userId: client.data.userId,
         },
       },
+      select: { role: true },
     });
     if (!membership) {
-      return { ok: false, error: 'Forbidden: you are not a member of this workspace.' };
+      return { ok: false, code: 'FORBIDDEN', error: 'Forbidden: you are not a member of this workspace.' };
     }
 
     // Leave previous project room if switching projects
     if (client.data.projectId && client.data.projectId !== project.id) {
       await client.leave(this.roomKey(client.data.projectId));
-      this.roomPresence.get(client.data.projectId)?.delete(client.id);
-      this.broadcastPresence(client.data.projectId);
+      this.removePresence(client);
     }
 
     client.data.projectId = project.id;
@@ -203,8 +225,16 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
     const entry = this.roomPresence.get(projectId)?.get(client.id);
     if (!entry) return;
 
-    entry.cursor = { x: Math.round(payload.x), y: Math.round(payload.y) };
-    entry.selectedNodeId = payload.selectedNodeId ?? null;
+    const selectedNodeId =
+      typeof payload.selectedNodeId === 'string'
+        ? payload.selectedNodeId.slice(0, 100)
+        : null;
+
+    entry.cursor = {
+      x: Math.max(-50_000, Math.min(50_000, Math.round(payload.x))),
+      y: Math.max(-50_000, Math.min(50_000, Math.round(payload.y))),
+    };
+    entry.selectedNodeId = selectedNodeId;
     entry.lastActiveAt = new Date().toISOString();
 
     client.to(this.roomKey(projectId)).emit('cursor:update', {
@@ -218,7 +248,8 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
   }
 
   /**
-   * Versioned graph mutation handler with server-side RBAC and optimistic concurrency control.
+   * Versioned graph mutation handler with live server-side session + RBAC verification
+   * and optimistic concurrency control.
    */
   @SubscribeMessage('graph:update')
   async handleGraphUpdate(
@@ -231,15 +262,35 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
     }
   ) {
     const projectId = client.data.projectId;
-    if (!projectId || !client.data.userId) {
+    if (!projectId || !client.data.userId || !client.data.sessionId) {
       return { ok: false, code: 'NOT_IN_ROOM', error: 'Join a project room first.' };
     }
 
-    if (client.data.role === WorkspaceRole.VIEWER) {
+    const auth = await this.verifySessionAndMembership(client, projectId);
+    if (!auth.ok) {
+      return { ok: false, code: auth.code, error: auth.error };
+    }
+
+    if (auth.role === WorkspaceRole.VIEWER) {
       return {
         ok: false,
         code: 'FORBIDDEN_READ_ONLY',
         error: 'Viewer role cannot modify project graphs.',
+      };
+    }
+
+    if (
+      !Number.isInteger(payload?.expectedVersion) ||
+      payload.expectedVersion < 1 ||
+      !Array.isArray(payload?.nodes) ||
+      !Array.isArray(payload?.edges) ||
+      payload.nodes.length > MAX_WS_NODES ||
+      payload.edges.length > MAX_WS_EDGES
+    ) {
+      return {
+        ok: false,
+        code: 'INVALID_PAYLOAD',
+        error: 'Invalid graph update payload or size limit exceeded.',
       };
     }
 
@@ -283,15 +334,123 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
   @SubscribeMessage('sync:request')
   async handleReconnectSync(@ConnectedSocket() client: AuthenticatedSocket) {
     const projectId = client.data.projectId;
-    if (!projectId) {
+    if (!projectId || !client.data.userId || !client.data.sessionId) {
       return { ok: false, error: 'No active project room.' };
     }
+
+    const auth = await this.verifySessionAndMembership(client, projectId);
+    if (!auth.ok) {
+      return { ok: false, code: auth.code, error: auth.error };
+    }
+
     const latestGraph = await this.graphsService.getProjectGraph(projectId);
     return {
       ok: true,
       graph: latestGraph,
       members: this.getRoomMembers(projectId),
     };
+  }
+
+  private async verifyActiveSession(client: AuthenticatedSocket): Promise<boolean> {
+    if (!client.data.sessionId || !client.data.userId) {
+      client.emit('auth:error', { message: 'Authentication required.' });
+      client.disconnect(true);
+      return false;
+    }
+
+    const session = await this.prisma.session.findUnique({
+      where: { id: client.data.sessionId },
+      select: {
+        userId: true,
+        revokedAt: true,
+        expiresAt: true,
+        user: { select: { isActive: true } },
+      },
+    });
+
+    if (
+      !session ||
+      session.userId !== client.data.userId ||
+      session.revokedAt !== null ||
+      session.expiresAt.getTime() <= Date.now() ||
+      !session.user.isActive
+    ) {
+      this.removePresence(client);
+      client.emit('auth:error', { message: 'Session expired or revoked.' });
+      client.disconnect(true);
+      return false;
+    }
+
+    return true;
+  }
+
+  private async verifySessionAndMembership(
+    client: AuthenticatedSocket,
+    projectId: string
+  ): Promise<
+    | { ok: true; role: WorkspaceRole }
+    | { ok: false; code: 'UNAUTHORIZED' | 'FORBIDDEN'; error: string }
+  > {
+    const sessionOk = await this.verifyActiveSession(client);
+    if (!sessionOk) {
+      return { ok: false, code: 'UNAUTHORIZED', error: 'Session expired or revoked.' };
+    }
+
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { id: true, workspaceId: true },
+    });
+    if (!project) {
+      return { ok: false, code: 'FORBIDDEN', error: 'Project is no longer accessible.' };
+    }
+
+    const membership = await this.prisma.workspaceMember.findUnique({
+      where: {
+        workspaceId_userId: {
+          workspaceId: project.workspaceId,
+          userId: client.data.userId!,
+        },
+      },
+      select: { role: true },
+    });
+
+    if (!membership) {
+      await client.leave(this.roomKey(projectId));
+      this.removePresence(client);
+      client.data.projectId = undefined;
+      client.data.workspaceId = undefined;
+      client.data.role = undefined;
+      client.emit('auth:error', { message: 'You have been removed from this workspace.' });
+      client.disconnect(true);
+      return { ok: false, code: 'FORBIDDEN', error: 'Forbidden: workspace membership revoked.' };
+    }
+
+    // Keep cached role synchronized with authoritative DB role
+    if (client.data.role !== membership.role) {
+      client.data.role = membership.role;
+      const entry = this.roomPresence.get(projectId)?.get(client.id);
+      if (entry) {
+        entry.role = membership.role;
+        this.broadcastPresence(projectId);
+      }
+    }
+
+    return { ok: true, role: membership.role };
+  }
+
+  private removePresence(client: AuthenticatedSocket): void {
+    const projectId = client.data.projectId;
+    if (!projectId) return;
+
+    const roomMap = this.roomPresence.get(projectId);
+    if (roomMap) {
+      roomMap.delete(client.id);
+      if (roomMap.size === 0) {
+        this.roomPresence.delete(projectId);
+      } else {
+        this.broadcastPresence(projectId);
+      }
+    }
   }
 
   private roomKey(projectId: string): string {

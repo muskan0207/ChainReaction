@@ -64,6 +64,9 @@ export function SimulationPage() {
   const scenarios = useSimulationStore((s) => s.scenarios);
   const activeRunFromStore = useSimulationStore((s) => s.activeRun);
   const activeRunSource = useSimulationStore((s) => s.activeRunSource);
+  const simulationError = useSimulationStore((s) => s.simulationError);
+  const clearSimulationErrors = useSimulationStore((s) => s.clearErrors);
+  const syncProjectRunsFromApi = useSimulationStore((s) => s.syncProjectRunsFromApi);
   const executeSimulation = useSimulationStore((s) => s.executeSimulation);
   const saveScenario = useSimulationStore((s) => s.saveScenario);
   const deleteScenario = useSimulationStore((s) => s.deleteScenario);
@@ -161,6 +164,24 @@ export function SimulationPage() {
       setResult(activeRunFromStore);
     }
   }, [activeRunFromStore, activeRunSource, selectedProject?.id]);
+
+  // Refresh historical runs for the selected project when in backend mode
+  useEffect(() => {
+    if (selectedProject?.id) {
+      void syncProjectRunsFromApi(selectedProject.id);
+    }
+  }, [selectedProject?.id, syncProjectRunsFromApi]);
+
+  // Surface silent backend simulation persistence errors
+  useEffect(() => {
+    if (!simulationError) return;
+    pushToast({
+      title: 'Simulation persistence error',
+      description: simulationError,
+      tone: 'danger',
+    });
+    clearSimulationErrors();
+  }, [simulationError, pushToast, clearSimulationErrors]);
 
   const currentConfig: SimulationConfig = useMemo(
     () => ({
@@ -271,30 +292,38 @@ export function SimulationPage() {
     });
   };
 
-  const handleSaveScenario = () => {
+  const handleSaveScenario = async () => {
     if (!selectedProject || triggerNodeIds.length === 0) return;
-    const saved = saveScenario(
-      {
-        projectId: selectedProject.id,
-        name: scenarioName.trim() || 'Untitled Scenario',
-        description: `${failureMode.replace('-', ' ')} (${execMode}, seed ${seed}, severity ${Math.round(
-          severity * 100
-        )}%).`,
-        triggerNodeIds,
-        failureMode,
-        severity,
-        mode: execMode,
-        seed,
-        includeRecovery,
-        redundancyProtection,
-      },
-      selectedProject.name
-    );
-    pushToast({
-      title: 'Scenario saved',
-      description: `Saved "${saved.name}" to scenario comparison table.`,
-      tone: 'success',
-    });
+    try {
+      const saved = await saveScenario(
+        {
+          projectId: selectedProject.id,
+          name: scenarioName.trim() || 'Untitled Scenario',
+          description: `${failureMode.replace('-', ' ')} (${execMode}, seed ${seed}, severity ${Math.round(
+            severity * 100
+          )}%).`,
+          triggerNodeIds,
+          failureMode,
+          severity,
+          mode: execMode,
+          seed,
+          includeRecovery,
+          redundancyProtection,
+        },
+        selectedProject.name
+      );
+      pushToast({
+        title: 'Scenario saved',
+        description: `Saved "${saved.name}" to scenario comparison table.`,
+        tone: 'success',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Unable to save scenario',
+        description: err instanceof Error ? err.message : 'Persistence request failed.',
+        tone: 'danger',
+      });
+    }
   };
 
   const handleLoadScenario = (sc: Scenario, autoRun = false) => {
@@ -1054,7 +1083,21 @@ export function SimulationPage() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => deleteScenario(scenario.id)}
+                            onClick={async () => {
+                              try {
+                                await deleteScenario(scenario.id);
+                                pushToast({ title: 'Scenario removed', tone: 'neutral' });
+                              } catch (err) {
+                                pushToast({
+                                  title: 'Unable to delete scenario',
+                                  description:
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Persistence request failed.',
+                                  tone: 'danger',
+                                });
+                              }
+                            }}
                             aria-label="Delete scenario"
                             className="inline-flex align-middle text-slate-400 hover:text-red-500"
                           >
@@ -1119,30 +1162,57 @@ export function SimulationPage() {
         simulationResult={result}
         initialTab={aiInitialTab}
         onExplanationReady={(exp) => setAiExplanation(exp)}
-        onApproveNewProject={(name, description, domain, newNodes, newEdges) => {
-          const created = createProject({ name, description, domain });
-          saveProjectGraph(created.id, newNodes, newEdges, true);
-          setAiOpen(false);
-          setSelectedProjectId(created.id);
-          pushToast({
-            title: 'AI architecture created',
-            description: `Created "${name}" and bound it to Simulation Studio.`,
-            tone: 'success',
-          });
+        onApproveNewProject={async (name, description, domain, newNodes, newEdges) => {
+          try {
+            const created = await createProject({ name, description, domain });
+            const ok = await saveProjectGraph(created.id, newNodes, newEdges, true);
+            if (!ok) {
+              pushToast({
+                title: 'Project created with save warning',
+                description:
+                  useProjectStore.getState().saveError ||
+                  'Initial graph topology could not be saved.',
+                tone: 'danger',
+              });
+            } else {
+              pushToast({
+                title: 'AI architecture created',
+                description: `Created "${name}" and bound it to Simulation Studio.`,
+                tone: 'success',
+              });
+            }
+            setAiOpen(false);
+            setSelectedProjectId(created.id);
+          } catch (err) {
+            pushToast({
+              title: 'Unable to create AI project',
+              description: err instanceof Error ? err.message : 'Persistence request failed.',
+              tone: 'danger',
+            });
+          }
         }}
-        onApproveMergeGraph={(addedNodes, addedEdges, summary) => {
+        onApproveMergeGraph={async (addedNodes, addedEdges, summary) => {
           const existingPairs = new Set(
             selectedProject.edges.map((e) => `${e.source}->${e.target}`)
           );
           const dedupedEdges = addedEdges.filter(
             (e) => !existingPairs.has(`${e.source}->${e.target}`)
           );
-          saveProjectGraph(
+          const ok = await saveProjectGraph(
             selectedProject.id,
             [...selectedProject.nodes, ...addedNodes],
             [...selectedProject.edges, ...dedupedEdges],
             true
           );
+          if (!ok) {
+            pushToast({
+              title: 'Unable to apply changes',
+              description:
+                useProjectStore.getState().saveError || 'Failed to save merged graph.',
+              tone: 'danger',
+            });
+            return;
+          }
           pushToast({
             title: 'Approved changes applied',
             description: summary,

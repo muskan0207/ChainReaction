@@ -545,7 +545,9 @@ export function AnalyticsPage() {
                                 {r.scenarioName ?? 'Simulation'}
                               </button>
                               <p className="text-[10px] text-slate-400">
-                                {r.projectName} · {new Date(r.executedAt).toLocaleString()}
+                                {r.projectName}
+                                {r.projectVersion ? ` · v${r.projectVersion}` : ''} ·{' '}
+                                {new Date(r.executedAt).toLocaleString()}
                               </p>
                             </td>
                             <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-700 dark:text-[#CBD5E1]">

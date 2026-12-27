@@ -8,7 +8,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-chainreaction_local_dev}
       POSTGRES_DB: ${POSTGRES_DB:-chainreaction}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - chainreaction_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -21,13 +21,13 @@ services:
     image: redis:7-alpine
     container_name: chainreaction-redis
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-chainreaction_local_redis_dev}"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - chainreaction_redisdata:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"${REDIS_PASSWORD:-chainreaction_local_redis_dev}\" ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -50,12 +50,14 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-chainreaction}:${POSTGRES_PASSWORD:-chainreaction_local_dev}@postgres:5432/${POSTGRES_DB:-chainreaction}?schema=public
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-chainreaction_local_redis_dev}
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-local_dev_access_secret_replace_in_production_32chars}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-local_dev_refresh_secret_replace_in_production_32chars}
       CORS_ORIGINS: http://localhost:3000,http://localhost:5173
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-4-hydrogen}
     ports:
-      - "4000:4000"
+      - "127.0.0.1:4000:4000"
 
   frontend:
     build:

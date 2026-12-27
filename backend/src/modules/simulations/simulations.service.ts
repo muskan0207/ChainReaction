@@ -27,13 +27,26 @@ export class SimulationsService {
     private readonly queue?: Queue<SimulationJobPayload>
   ) {}
 
+  private async resolveScenarioId(projectId: string, scenarioId?: string): Promise<string | null> {
+    if (!scenarioId) return null;
+    const scenario = await this.prisma.scenario.findFirst({
+      where: { id: scenarioId, projectId },
+      select: { id: true },
+    });
+    if (!scenario) {
+      throw new BadRequestException('Referenced scenario was not found for this project.');
+    }
+    return scenario.id;
+  }
+
   async runSynchronous(projectId: string, actorUserId: string, dto: RunSimulationDto) {
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
-      select: { id: true, workspaceId: true, name: true },
+      select: { id: true, workspaceId: true, name: true, version: true },
     });
     if (!project) throw new NotFoundException('Project not found.');
 
+    const resolvedScenarioId = await this.resolveScenarioId(projectId, dto.scenarioId);
     const graph = await this.graphsService.getProjectGraph(projectId);
     const validTriggers = dto.triggerNodeIds.filter((id) =>
       graph.nodes.some((n) => n.id === id)
@@ -44,7 +57,7 @@ export class SimulationsService {
 
     const config = {
       projectId,
-      scenarioId: dto.scenarioId,
+      scenarioId: resolvedScenarioId ?? undefined,
       scenarioName: sanitizeText(dto.scenarioName, 120, 'Cascade Simulation'),
       triggerNodeIds: validTriggers,
       failureMode: dto.failureMode,
@@ -53,6 +66,7 @@ export class SimulationsService {
       seed: dto.seed,
       includeRecovery: dto.includeRecovery,
       redundancyProtection: dto.redundancyProtection,
+      projectVersion: project.version,
     };
 
     const output = runAuthoritativeSimulation(
@@ -65,7 +79,7 @@ export class SimulationsService {
     const saved = await this.prisma.simulationRun.create({
       data: {
         projectId,
-        scenarioId: dto.scenarioId ?? null,
+        scenarioId: resolvedScenarioId,
         executedById: actorUserId,
         scenarioName: config.scenarioName,
         status: SimulationRunStatus.COMPLETED,
@@ -108,13 +122,14 @@ export class SimulationsService {
         actorUserId,
         action: 'simulation_executed',
         projectName: project.name,
-        details: `Executed "${config.scenarioName}" — ${output.summary}`,
+        details: `Executed "${config.scenarioName}" on v${project.version} — ${output.summary}`,
       },
     });
 
     return {
       ...saved,
       projectName: output.projectName,
+      projectVersion: project.version,
       config: output.config,
       steps: output.steps,
       frames: output.frames,
@@ -135,6 +150,13 @@ export class SimulationsService {
       );
     }
 
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { id: true, version: true },
+    });
+    if (!project) throw new NotFoundException('Project not found.');
+
+    const resolvedScenarioId = await this.resolveScenarioId(projectId, dto.scenarioId);
     const graph = await this.graphsService.getProjectGraph(projectId);
     const validTriggers = dto.triggerNodeIds.filter((id) =>
       graph.nodes.some((n) => n.id === id)
@@ -145,7 +167,7 @@ export class SimulationsService {
 
     const config = {
       projectId,
-      scenarioId: dto.scenarioId,
+      scenarioId: resolvedScenarioId ?? undefined,
       scenarioName: sanitizeText(dto.scenarioName, 120, 'Monte Carlo Risk Study'),
       triggerNodeIds: validTriggers,
       failureMode: dto.failureMode,
@@ -155,12 +177,13 @@ export class SimulationsService {
       includeRecovery: dto.includeRecovery,
       redundancyProtection: dto.redundancyProtection,
       iterations: Math.min(500, Math.max(10, dto.iterations)),
+      projectVersion: project.version,
     };
 
     const runRecord = await this.prisma.simulationRun.create({
       data: {
         projectId,
-        scenarioId: dto.scenarioId ?? null,
+        scenarioId: resolvedScenarioId,
         executedById: actorUserId,
         scenarioName: config.scenarioName,
         status: SimulationRunStatus.QUEUED,
@@ -244,13 +267,32 @@ export class SimulationsService {
   }
 
   async listRuns(projectId: string) {
-    return this.prisma.simulationRun.findMany({
+    const rows = await this.prisma.simulationRun.findMany({
       where: { projectId },
       orderBy: { executedAt: 'desc' },
       take: 40,
       include: {
+        project: { select: { name: true } },
         events: { orderBy: { stepIndex: 'asc' }, take: 200 },
       },
+    });
+
+    return rows.map((row) => {
+      const cfg =
+        row.configJson && typeof row.configJson === 'object'
+          ? (row.configJson as Record<string, unknown>)
+          : undefined;
+      const projectVersion =
+        typeof cfg?.projectVersion === 'number' ? cfg.projectVersion : undefined;
+      return {
+        ...row,
+        projectName: row.project.name,
+        projectVersion,
+        config: row.configJson,
+        metrics: row.metricsJson,
+        timeline: row.timelineJson,
+        nodeOutcomes: row.nodeOutcomesJson,
+      };
     });
   }
 }
