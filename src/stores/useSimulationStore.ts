@@ -20,6 +20,7 @@ interface SimulationStoreState {
   scenarios: Scenario[];
   runs: SimulationResult[];
   activeRun: SimulationResult | null;
+  activeRunSource: 'local' | 'server' | null;
   monteCarloResults: Record<string, MonteCarloResult>;
   initialized: boolean;
 
@@ -45,10 +46,13 @@ function isApiSignedIn(): boolean {
   return Boolean(getApiBaseUrl() && getAccessToken());
 }
 
+let latestRunSeq = 0;
+
 export const useSimulationStore = create<SimulationStoreState>((set, get) => ({
   scenarios: [],
   runs: [],
   activeRun: null,
+  activeRunSource: null,
   monteCarloResults: {},
   initialized: false,
 
@@ -74,6 +78,7 @@ export const useSimulationStore = create<SimulationStoreState>((set, get) => ({
   },
 
   executeSimulation: (project, config, persistRun = true) => {
+    const requestSeq = ++latestRunSeq;
     const rawResult = runCascadingSimulation(
       project.nodes,
       project.edges,
@@ -101,20 +106,52 @@ export const useSimulationStore = create<SimulationStoreState>((set, get) => ({
       if (isApiSignedIn()) {
         void apiRepository
           .runAuthoritativeSimulation(project.id, config)
+          .then((serverRaw) => {
+            const authoritative: SimulationResult = {
+              ...result,
+              ...serverRaw,
+              projectName: serverRaw.projectName ?? project.name,
+              projectVersion: project.version,
+              scenarioId: serverRaw.scenarioId || result.scenarioId,
+              frames:
+                serverRaw.frames && serverRaw.frames.length > 0
+                  ? serverRaw.frames
+                  : result.frames,
+              steps:
+                serverRaw.steps && serverRaw.steps.length > 0
+                  ? serverRaw.steps
+                  : result.steps,
+            };
+
+            simulationRunRepository.delete(result.id);
+            simulationRunRepository.save(authoritative);
+
+            if (latestRunSeq === requestSeq) {
+              set({
+                activeRun: authoritative,
+                activeRunSource: 'server',
+                runs: simulationRunRepository.findAll(),
+              });
+            } else {
+              set({ runs: simulationRunRepository.findAll() });
+            }
+          })
           .catch(() => {
-            // Client deterministic result already recorded locally
+            // Keep authoritative-parity local preview result if API is unreachable
           });
       }
     }
 
     set({
       activeRun: result,
+      activeRunSource: 'local',
       runs: simulationRunRepository.findAll(),
     });
     return result;
   },
 
-  setActiveRun: (activeRun) => set({ activeRun }),
+  setActiveRun: (activeRun) =>
+    set({ activeRun, activeRunSource: activeRun ? 'local' : null }),
 
   saveScenario: (input, projectName) => {
     const now = new Date().toISOString();

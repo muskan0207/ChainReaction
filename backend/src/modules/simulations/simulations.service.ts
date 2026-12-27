@@ -55,7 +55,12 @@ export class SimulationsService {
       redundancyProtection: dto.redundancyProtection,
     };
 
-    const output = runAuthoritativeSimulation(graph.nodes, graph.edges, config);
+    const output = runAuthoritativeSimulation(
+      graph.nodes,
+      graph.edges,
+      config,
+      project.name
+    );
 
     const saved = await this.prisma.simulationRun.create({
       data: {
@@ -107,7 +112,16 @@ export class SimulationsService {
       },
     });
 
-    return saved;
+    return {
+      ...saved,
+      projectName: output.projectName,
+      config: output.config,
+      steps: output.steps,
+      frames: output.frames,
+      timeline: output.timeline,
+      nodeOutcomes: output.nodeOutcomes,
+      metrics: output.metrics,
+    };
   }
 
   async submitMonteCarloJob(

@@ -63,6 +63,7 @@ export function SimulationPage() {
 
   const scenarios = useSimulationStore((s) => s.scenarios);
   const activeRunFromStore = useSimulationStore((s) => s.activeRun);
+  const activeRunSource = useSimulationStore((s) => s.activeRunSource);
   const executeSimulation = useSimulationStore((s) => s.executeSimulation);
   const saveScenario = useSimulationStore((s) => s.saveScenario);
   const deleteScenario = useSimulationStore((s) => s.deleteScenario);
@@ -148,6 +149,18 @@ export function SimulationPage() {
       setAiExplanation(null);
     }
   }, [selectedProject?.id, systemNodes]);
+
+  // Apply authoritative backend simulation results when signed in to backend mode
+  useEffect(() => {
+    if (
+      activeRunSource === 'server' &&
+      activeRunFromStore &&
+      selectedProject &&
+      activeRunFromStore.projectId === selectedProject.id
+    ) {
+      setResult(activeRunFromStore);
+    }
+  }, [activeRunFromStore, activeRunSource, selectedProject?.id]);
 
   const currentConfig: SimulationConfig = useMemo(
     () => ({

@@ -163,10 +163,10 @@ Interactive Swagger/OpenAPI 3.0 documentation is automatically served by the Nes
 
 1. **Directionality:** Every edge `A -> B` means **B depends on A**; failure propagation travels downstream from `A` to `B`.
 2. **User-Defined Estimates:** Component failure probabilities, propagation likelihoods, propagation delays, MTTR recovery times, and hourly operational costs are user-configured planning estimates, not measured production telemetry.
-3. **Deterministic vs Seeded Probabilistic Modes:** Deterministic runs propagate when effective propagation probability is `>= 50%`. Probabilistic and Monte Carlo runs use a seeded Mulberry32 PRNG so every seed is 100% reproducible.
-4. **Redundancy Mitigation:** When redundancy protection is enabled and a dependent component has another healthy upstream dependency of the same category, impact is mitigated to `degraded` instead of `failed`.
-5. **Safety Bounds:** Cyclic graphs are protected with per-edge evaluation caps and hard ceilings (max 2,500 events, max 1,440 simulated minutes, max 500 Monte Carlo iterations).
-6. **Resilience Score (0–100):** Weighted heuristic combining blast-radius containment, critical component protection, and recovery duration.
+3. **Single Authoritative Engine & Deterministic vs Seeded Probabilistic Modes:** Both frontend (`src/engine/simulationEngine.ts`) and backend (`backend/src/engine/simulation.engine.ts`) execute the exact same pure-TypeScript simulation core (`simulationCore.ts`, kept synced via `npm run sync:engine` and verified by automated parity tests). Deterministic runs use strength-adjusted thresholds (`>= 38%` for required strength >= 4, `>= 50%` for required strength <= 3, `>= 55%` for optional edges). Probabilistic and Monte Carlo runs use a seeded Mulberry32 PRNG (`roll < effective probability`) so every seed is 100% reproducible.
+4. **Redundancy Mitigation:** When redundancy protection is enabled and a dependent component has another healthy upstream dependency of the same dependency category, optional or medium-strength (`<= 3`) faults are absorbed while critical required faults (`>= 4`) are downgraded to `degraded` instead of `failed`.
+5. **Safety Bounds:** Cyclic graphs are protected with per-node transition caps (`6`), hard ceilings (max `2,500` events, max `1,440` simulated minutes, max `500` Monte Carlo iterations).
+6. **Resilience Score (0–100):** Weighted heuristic combining blast-radius containment (`40%`), critical component protection (`25%`), recovery speed (`20%`), and structural health from SPOF and cycle analysis (`15%`).
 
 ---
 

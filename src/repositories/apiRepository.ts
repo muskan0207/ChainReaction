@@ -213,11 +213,66 @@ export const apiRepository = {
     });
   },
 
-  runAuthoritativeSimulation(projectId: string, config: SimulationConfig): Promise<SimulationResult> {
-    return apiRequest<SimulationResult>(`/projects/${projectId}/simulations/run`, {
-      method: 'POST',
-      body: JSON.stringify(config),
-    });
+  async runAuthoritativeSimulation(
+    projectId: string,
+    config: SimulationConfig
+  ): Promise<SimulationResult> {
+    const raw = await apiRequest<Record<string, unknown>>(
+      `/projects/${projectId}/simulations/run`,
+      {
+        method: 'POST',
+        body: JSON.stringify(config),
+      }
+    );
+
+    const rawStatus = String(raw.status ?? 'completed').toLowerCase();
+    const status: SimulationResult['status'] =
+      rawStatus === 'failed'
+        ? 'failed'
+        : rawStatus === 'planned'
+        ? 'planned'
+        : 'completed';
+
+    return {
+      id: String(raw.id),
+      scenarioId: String(raw.scenarioId ?? config.scenarioId ?? ''),
+      projectId: String(raw.projectId ?? projectId),
+      projectName:
+        typeof raw.projectName === 'string' ? raw.projectName : undefined,
+      scenarioName:
+        typeof raw.scenarioName === 'string'
+          ? raw.scenarioName
+          : config.scenarioName,
+      executedAt:
+        typeof raw.executedAt === 'string'
+          ? raw.executedAt
+          : new Date().toISOString(),
+      status,
+      config: (raw.config ?? raw.configJson ?? config) as SimulationConfig,
+      affectedNodeIds: Array.isArray(raw.affectedNodeIds)
+        ? (raw.affectedNodeIds as string[])
+        : [],
+      cascadeDepth: Number(raw.cascadeDepth ?? 0),
+      steps: Array.isArray(raw.steps)
+        ? (raw.steps as SimulationResult['steps'])
+        : [],
+      events: Array.isArray(raw.events)
+        ? (raw.events as SimulationResult['events'])
+        : undefined,
+      frames: Array.isArray(raw.frames)
+        ? (raw.frames as SimulationResult['frames'])
+        : undefined,
+      timeline: (raw.timeline ??
+        raw.timelineJson) as SimulationResult['timeline'],
+      nodeOutcomes: (raw.nodeOutcomes ??
+        raw.nodeOutcomesJson) as SimulationResult['nodeOutcomes'],
+      metrics: (raw.metrics ?? raw.metricsJson) as SimulationResult['metrics'],
+      assumptions: Array.isArray(raw.assumptions)
+        ? (raw.assumptions as string[])
+        : undefined,
+      truncatedBySafetyLimit: Boolean(raw.truncatedBySafetyLimit),
+      summary: String(raw.summary ?? ''),
+    };
   },
 
   submitMonteCarloJob(

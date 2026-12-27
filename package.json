@@ -12,7 +12,9 @@
     "lint": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "test:backend": "npm --prefix backend test"
+    "test:backend": "npm --prefix backend test",
+    "sync:engine": "node scripts/sync-simulation-engine.mjs",
+    "check:engine": "node scripts/sync-simulation-engine.mjs --check"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.4",
